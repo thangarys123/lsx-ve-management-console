@@ -889,71 +889,130 @@ function Snapshots({ base, vm, reload }: { base: string; vm: any; reload: () => 
   </>;
 }
 
-/* Migrate (vCenter: Migrate > Change both compute resource and storage, VM powered off). The console exports the VM
-   to an OVA on the source host, streams it to the target host and imports it there; then deletes the source VM. */
+/* Migrate (vCenter: Migrate > Change both compute resource and storage). With LSX-VE 1.4.0 on both hosts a running VM
+   moves live (memory and disks copied while it runs) and a powered-off VM moves as it is (same UUID, MAC addresses,
+   snapshots, UEFI/TPM state); older hosts fall back to an OVA. The plan endpoint says what is possible. */
 function MigrateDialog({ vm, hostId, onClose }: { vm: any; hostId: number; onClose: () => void }) {
   const { tree } = useInv();
   const { run, busy } = useAction();
   const hosts = (tree?.datacenters ?? []).flatMap((d) => d.hosts.map((h) => ({ ...h, dc: d.name }))).filter((h) => h.id !== hostId);
   const usable = hosts.filter((h) => h.status === "connected" && !h.maintenance);
   const [target, setTarget] = useState<number>(usable[0]?.id ?? 0);
-  const ds = useAsync<any[]>(() => target ? api.get(`/api/v1/inventory/datastores?host=${target}`) : Promise.resolve([]), [target]);
-  const nets = useAsync<any[]>(() => target ? api.get(`/api/v1/inventory/networks?host=${target}`) : Promise.resolve([]), [target]);
+  const plan = useAsync<any>(() => target ? api.get(`/api/v1/hosts/${hostId}/vms/${vm.uuid}/migrate/plan?target=${target}`) : Promise.resolve(null), [target]);
+  const p = plan.data;
+  const [mode, setMode] = useState<"live" | "cold">(vm.state === "running" ? "live" : "cold");
   const [datastore, setDatastore] = useState("");
-  const [network, setNetwork] = useState("");
+  const [nets, setNets] = useState<string[]>([]);
+  const [devs, setDevs] = useState<Record<string, string>>({});
   const [shutdown, setShutdown] = useState(vm.state === "running");
   const [powerOn, setPowerOn] = useState(vm.state === "running");
   const [keep, setKeep] = useState(false);
-  const hw = vm.hardware ?? {};
-  const need = (hw.disks ?? []).reduce((n: number, d: any) => n + (d.allocation ?? d.capacity ?? 0), 0);
-  const srcNet = (hw.nics ?? [])[0]?.network;
-  const dsList = (ds.data ?? []).filter((d) => d.active !== false);
+  const [copyIsos, setCopyIsos] = useState(true);
+  const [bw, setBw] = useState(0);
+  const dsList: any[] = (p?.target?.datastores ?? []).filter((d: any) => d.file);
+  const tNets: string[] = p?.target?.networks ?? [];
+  const nics: any[] = p?.nics ?? [];
+  const hds: any[] = p?.hostdevs ?? [];
+  const tDevs = p?.target?.host_devices ?? { pci: [], usb: [] };
   useEffect(() => {
-    if (!dsList.length) { setDatastore(""); return; }
-    if (!dsList.some((d) => d.name === datastore)) setDatastore([...dsList].sort((a, b) => (b.available ?? 0) - (a.available ?? 0))[0].name);
-  }, [ds.data]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const n = nets.data ?? [];
-    if (!n.some((x) => x.name === network)) setNetwork(n.find((x) => x.name === srcNet)?.name ?? n[0]?.name ?? "");
-  }, [nets.data]); // eslint-disable-line react-hooks/exhaustive-deps
-  const snaps = (vm.snapshots ?? []).length;
-  const devs = (vm.hostdevs ?? []).length;
-  const offOk = vm.state === "shutoff" || (vm.state === "running" && shutdown);
+    if (!p) return;
+    if (!dsList.some((d) => d.name === datastore)) {
+      const same = dsList.find((d) => d.name === p.disks?.[0]?.datastore);
+      setDatastore((same ?? [...dsList].sort((a, b) => (b.available ?? 0) - (a.available ?? 0))[0])?.name ?? "");
+    }
+    setNets(nics.map((n, i) => tNets.includes(n.source) ? n.source : tNets.includes(nets[i]) ? nets[i] : tNets[0] ?? ""));
+    const d: Record<string, string> = {};
+    for (const h of hds) {
+      const same = h.type === "pci" ? (tDevs.pci ?? []).find((x: any) => x.address === h.address && !(x.used_by ?? []).length) : null;
+      d[h.id] = devs[h.id] ?? (same ? `pci:${same.address}` : "");
+    }
+    setDevs(d);
+    if (mode === "live" && (p.blockers?.live ?? []).length && !(p.blockers?.cold ?? []).length) setMode("cold");
+  }, [p]); // eslint-disable-line react-hooks/exhaustive-deps
+  const blockers: string[] = p ? (p.blockers?.[mode] ?? []) : [];
+  const liveBlocked = !p || (p.blockers?.live ?? []).length > 0;
+  const need = (p?.disks ?? []).reduce((n: number, d: any) => n + (d.physical ?? d.allocation ?? d.capacity ?? 0), 0);
   const chosen = dsList.find((d) => d.name === datastore);
-  const blocker = snaps ? `Delete the ${snaps} snapshot(s) of ${vm.name} first: snapshots cannot be moved.`
-    : devs ? `${vm.name} uses PCI/USB devices of its host: remove them first.`
-    : !usable.length ? "No other connected host (out of maintenance mode) is in the inventory."
-    : !offOk ? `${vm.name} is ${vm.state}: power it off first.` : "";
-  const go = () => run(() => api.post(`/api/v1/hosts/${hostId}/vms/${vm.uuid}/migrate`, { target_host_id: target, target_datastore: datastore, network, shutdown, power_on: powerOn, keep_source: keep }),
-    `Migration of ${vm.name} started (Recent tasks)`).then((r) => r && onClose());
+  const offOk = mode === "live" || vm.state === "shutoff" || (vm.state === "running" && shutdown);
+  const multiNet = p && !p.native && new Set(nets).size > 1;
+  const missingIsos = (p?.cdroms ?? []).filter((c: any) => c.iso && !(p.target?.isos ?? []).includes(c.iso)).map((c: any) => c.iso);
+  const problem = !usable.length ? "No other connected host (out of maintenance mode) is in the inventory."
+    : blockers.length ? blockers.join("; ")
+    : !offOk ? `${vm.name} is ${vm.state}: power it off, choose to shut it down first, or move it while it runs.`
+    : multiNet ? "Different networks per adapter need LSX-VE 1.4.0 on both hosts: choose one network for all." : "";
+  const hostdevBody = () => Object.fromEntries(hds.map((h) => {
+    const v = devs[h.id];
+    if (!v) return [h.id, null];
+    if (v.startsWith("pci:")) return [h.id, { type: "pci", address: v.slice(4) }];
+    const [, vendor, product] = v.split(":");
+    return [h.id, { type: "usb", vendor, product }];
+  }));
+  const go = () => run(() => api.post(`/api/v1/hosts/${hostId}/vms/${vm.uuid}/migrate`, {
+    target_host_id: target, mode, target_datastore: datastore, networks: nets, shutdown: mode === "cold" && shutdown,
+    power_on: mode === "cold" && powerOn, keep_source: mode === "cold" && keep, copy_isos: copyIsos,
+    bandwidth_mib: bw || 0, hostdevs: mode === "cold" ? hostdevBody() : {},
+  }), `Migration of ${vm.name} started (Recent tasks)`).then((r) => r && onClose());
   return (
     <Modal title={`Migrate ${vm.name}`} icon="host" size="mid" onClose={onClose}
-      footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || !!blocker || !target || !datastore || !network} onClick={go}>Migrate</Btn></>}>
+      footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || !p || !!problem || !target || !datastore || nets.some((n) => !n)} onClick={go}>Migrate</Btn></>}>
       <div className="form">
-        <div className="small muted">The virtual machine is moved while it is powered off: the source host exports it, the console copies it to the
-          target host, which imports it onto the chosen datastore. This takes a while for large disks; the task shows the progress.</div>
-        {blocker && <div className="alert warn"><Icon name="warn" /><div className="grow">{blocker}</div></div>}
         <Field label="Target host">
           <select value={target} onChange={(e) => setTarget(Number(e.target.value))}>
             {hosts.map((h) => <option key={h.id} value={h.id} disabled={h.status !== "connected" || h.maintenance}>
               {h.name} ({h.dc}){h.status !== "connected" ? " — not connected" : h.maintenance ? " — maintenance mode" : ""}</option>)}
           </select>
         </Field>
-        <Field label="Datastore" help={chosen ? `${bytes(chosen.available ?? 0)} free; the VM's disks use about ${bytes(need)}.` : undefined}
-          error={chosen && (chosen.available ?? 0) < need ? "Not enough free space on this datastore" : null}>
-          <select value={datastore} onChange={(e) => setDatastore(e.target.value)}>
-            {dsList.map((d) => <option key={d.name} value={d.name}>{d.name} ({d.type}, {bytes(d.available ?? 0)} free)</option>)}
-          </select>
-        </Field>
-        <Field label="Network" help={(hw.nics ?? []).length > 1 ? `All ${hw.nics.length} network adapters connect to this network.` : undefined}>
-          <select value={network} onChange={(e) => setNetwork(e.target.value)}>
-            {(nets.data ?? []).map((n) => <option key={n.name} value={n.name}>{n.name}{n.vlan ? ` (VLAN ${n.vlan})` : ""}</option>)}
-          </select>
-        </Field>
-        {vm.state === "running" && <label className="check"><input type="checkbox" checked={shutdown} onChange={(e) => setShutdown(e.target.checked)} /> Shut down the guest OS first</label>}
-        <label className="check"><input type="checkbox" checked={powerOn} onChange={(e) => setPowerOn(e.target.checked)} /> Power on the VM on the target host</label>
-        <label className="check"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Keep the original VM on {vm.host?.hostname ?? "the source host"} (powered off)</label>
-        <div className="small muted">The moved VM gets a new UUID and new MAC addresses. Snapshots, PCI devices and the CD/DVD media stay behind.</div>
+        {plan.error && <ErrorBox error={plan.error} onRetry={plan.reload} />}
+        {target > 0 && !p && !plan.error && <Loading />}
+        {p && <>
+          <Field label="Migration type">
+            <div>
+              <label className="check"><input type="radio" name="mig-mode" checked={mode === "live"} disabled={liveBlocked} onChange={() => setMode("live")} />
+                {" "}Live: the VM keeps running (memory and disks are copied, a short pause at the switch-over)</label>
+              <label className="check"><input type="radio" name="mig-mode" checked={mode === "cold"} onChange={() => setMode("cold")} />
+                {" "}Powered off{p.native ? ": the VM moves as it is, with its snapshots and firmware state" : ": through an OVA (a host runs LSX-VE older than 1.4.0)"}</label>
+            </div>
+          </Field>
+          {liveBlocked && mode === "cold" && (p.blockers?.live ?? []).length > 0 &&
+            <div className="small muted">Live migration is not possible: {(p.blockers.live as string[]).join("; ")}.</div>}
+          {problem && <div className="alert warn"><Icon name="warn" /><div className="grow">{problem}</div></div>}
+          <Field label="Datastore" help={chosen ? `${bytes(chosen.available ?? 0)} free; the VM's disks use about ${bytes(need)}.` : undefined}
+            error={chosen && (chosen.available ?? 0) < need ? "Not enough free space on this datastore" : null}>
+            <select value={datastore} onChange={(e) => setDatastore(e.target.value)}>
+              {dsList.map((d) => <option key={d.name} value={d.name}>{d.name} ({d.type}, {bytes(d.available ?? 0)} free)</option>)}
+            </select>
+          </Field>
+          {nics.map((n, i) => (
+            <Field key={i} label={`Network adapter ${i + 1}`} help={`Now on ${n.source ?? "—"}${n.mac ? ` · ${n.mac}` : ""}`}>
+              <select value={nets[i] ?? ""} onChange={(e) => setNets(nets.map((x, j) => j === i ? e.target.value : x))}>
+                {tNets.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </Field>
+          ))}
+          {mode === "cold" && hds.map((h) => (
+            <Field key={h.id} label={`${h.type === "pci" ? "PCI" : "USB"} device ${h.address ?? h.ids ?? ""}`} help={h.name}>
+              <select value={devs[h.id] ?? ""} onChange={(e) => setDevs({ ...devs, [h.id]: e.target.value })}>
+                <option value="">Remove from the VM</option>
+                {h.type === "pci" && (tDevs.pci ?? []).map((d: any) => <option key={d.address} value={`pci:${d.address}`} disabled={(d.used_by ?? []).length > 0}>
+                  {d.address} {d.vendor} {d.product}{(d.used_by ?? []).length ? ` — used by ${d.used_by.join(", ")}` : ""}</option>)}
+                {h.type === "usb" && (tDevs.usb ?? []).map((d: any) => <option key={`${d.vendor_id}:${d.product_id}`} value={`usb:${d.vendor_id}:${d.product_id}`}>
+                  {d.vendor_id}:{d.product_id} {d.vendor} {d.product}</option>)}
+              </select>
+            </Field>
+          ))}
+          {mode === "cold" && vm.state === "running" && <label className="check"><input type="checkbox" checked={shutdown} onChange={(e) => setShutdown(e.target.checked)} /> Shut down the guest OS first</label>}
+          {mode === "cold" && <label className="check"><input type="checkbox" checked={powerOn} onChange={(e) => setPowerOn(e.target.checked)} /> Power on the VM on the target host</label>}
+          {mode === "cold" && <label className="check"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Keep the original VM on the source host (the copy gets a new UUID and MAC addresses)</label>}
+          {missingIsos.length > 0 && <label className="check"><input type="checkbox" checked={copyIsos} onChange={(e) => setCopyIsos(e.target.checked)} /> Copy the ISO image {missingIsos.join(", ")} to the target host (otherwise the CD/DVD drive is left empty)</label>}
+          {p.native && <Field label="Bandwidth limit" help="MiB/s for copying disks and memory; 0 = no limit.">
+            <input type="number" min={0} max={100000} value={bw} onChange={(e) => setBw(Math.max(0, Number(e.target.value) || 0))} />
+          </Field>}
+          <div className="small muted">
+            {mode === "live" ? "The source host copies the disks and memory to the target host through an encrypted tunnel to its HTTPS port; both hosts need a compatible CPU. If anything fails, the VM keeps running on the source host."
+              : p.native ? `The VM keeps its UUID and MAC addresses${p.snapshots ? `, its ${p.snapshots} snapshot(s)` : ""} and its UEFI/TPM state; the disk files are copied as they are.`
+              : "The moved VM gets a new UUID and new MAC addresses; all adapters connect to one network."}
+          </div>
+        </>}
       </div>
     </Modal>
   );

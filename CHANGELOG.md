@@ -5,6 +5,36 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-02
+
+Update **1.2.0** (build 20261202-2218): live migration of running VMs, and powered-off migration that keeps the VM as it is (UUID, MAC addresses, snapshots, UEFI/TPM state, a network per adapter, device mapping), with hosts on LSX-VE 1.4.0.
+
+### Added
+- Migrate > **Live**: a running VM moves to another host and datastore while it keeps running. The target host
+  prepares empty disks and a one-time ticket; the source host copies disks and memory through a TLS tunnel to the
+  target's HTTPS port (libvirt live migration with storage copy). The guest pauses only for the switch-over; if
+  anything fails, it keeps running on the source host. Needs LSX-VE 1.4.0 on both hosts.
+- Migrate > **Powered off** with LSX-VE 1.4.0 on both hosts: the disk files are copied as they are (no OVA, no
+  conversion), and the VM keeps its UUID, MAC addresses, snapshot tree, UEFI variables and vTPM state.
+- A network for each network adapter; PCI/USB devices mapped to devices of the target host or removed; missing
+  ISO images copied to the target's library (optional); a bandwidth limit (MiB/s).
+- The Migrate dialog asks the console which moves are possible for the chosen target
+  (`GET /api/v1/hosts/{id}/vms/{uuid}/migrate/plan?target=`) and shows why live or powered-off is not.
+
+### Changed
+- A running VM sent for a powered-off move without "Shut down the guest OS first" is refused at once (409)
+  instead of failing in the task.
+- Hosts with LSX-VE older than 1.4.0 still move powered-off VMs through an OVA (new UUID and MAC addresses, one
+  network for all adapters, no snapshots or devices).
+
+### Verified
+- Unit tests (21): the migration code against two fake LSX-VE 1.4.0 hosts and one 1.3.0 host: powered off with
+  two networks, ISO copy and identity kept; with a PCI device mapped; a kept original with snapshots; live; the
+  OVA fallback and its one-network rule.
+- Dev console end to end through its API and web client (fake hosts): the Migrate dialog for a running VM and a
+  VM with a PCI device, a live move, a powered-off move with device mapping, the 409 and 422 refusals.
+- **Not verified:** migrations between real LSX-VE hosts (the fake hosts do not run libvirt).
+
 ## [1.1.1] - 2026-12-02
 
 Update **1.1.1** (build 20261202-1536): the console is marked as a Public Development Test Build.

@@ -361,10 +361,141 @@ class MigrateTest(unittest.TestCase):
         self.assertIn("PCI", m.plan_check({**vm, "hostdevs": [{"address": "0000:01:00.0"}]}, []))
         self.assertIn("no virtual disk", m.plan_check({**vm, "hardware": {"disks": [{"path": None}]}}, []))
 
+    def test_throttle_and_networks(self):
+        import time as _t
+        from lsxmc.inventory import migrate as m
+        t0 = _t.monotonic()
+        m.Throttle(0)(10 ** 9)
+        self.assertLess(_t.monotonic() - t0, 0.5)
+        th = m.Throttle(1)
+        t0 = _t.monotonic()
+        th(1048576 // 4)
+        self.assertGreater(_t.monotonic() - t0, 0.15)
+        pkg = {"name": "web", "nics": [{"index": 0}, {"index": 1}]}
+        self.assertEqual(m._networks(pkg, ["A"]), [{"type": "network", "source": "A"}] * 2)
+        self.assertEqual([n["source"] for n in m._networks(pkg, ["A", "B"])], ["A", "B"])
+        with self.assertRaises(m.MigrationError):
+            m._networks(pkg, ["A", "B", "C"])
+
     def test_permission(self):
         self.assertIn("vm.migrate", dbmod.PERMISSIONS)
         self.assertIn("vm.migrate", dbmod.BUILTIN_ROLES["Administrator"][1])
         self.assertNotIn("vm.migrate", dbmod.BUILTIN_ROLES["Operator"][1])
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class MigrateFakeHostsTest(unittest.TestCase):
+    """migrate.py against two fake LSX-VE hosts (tests/fake_host.py): native cold, live, and the OVA fallback."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.procs = []
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in cls.procs:
+            p.kill()
+            p.wait()
+
+    def host(self, name, nvms, *extra):
+        import json as _j
+        import time as _t
+        import urllib.request as ur
+        port = _free_port()
+        p = subprocess.Popen([sys.executable, "-I", str(ROOT / "tests" / "fake_host.py"), str(port), name, str(nvms),
+                              *extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            try:
+                ur.urlopen(base + "/api/v1/public/info", timeout=1).read()
+                break
+            except OSError:
+                _t.sleep(0.1)
+        req = ur.Request(base + "/api/v1/host/management", _j.dumps({"console_name": "t"}).encode(),
+                         {"Content-Type": "application/json", "Cookie": "lsxve_session=fake"}, method="POST")
+        token = _j.loads(ur.urlopen(req).read())["token"]
+        c = cl.HostClient("127.0.0.1", port, token=token, plain=True, timeout=30)
+        c.label = name
+        return c
+
+    def vm(self, c, pred):
+        for x in c.get("/api/v1/vms"):
+            d = c.get(f"/api/v1/vms/{x['uuid']}")
+            if pred(d):
+                return d
+        self.skipTest("no matching VM on the fake host")
+
+    def test_native_cold_live_and_legacy(self):
+        from lsxmc.inventory import migrate as m
+        a, b = self.host("node01.t", 14), self.host("node02.t", 9)
+        steps = []
+        prog = lambda pct, msg: steps.append((pct, msg))  # noqa: E731
+
+        # the plan: snapshots and devices block a live move, not a cold one
+        db = self.vm(a, lambda d: d["snapshots"])
+        pl = m.plan(a, b, db["uuid"])
+        self.assertTrue(pl["native"])
+        self.assertEqual(pl["snapshots"], 2)
+        self.assertFalse(pl["blockers"]["cold"])
+        self.assertTrue(any("snapshot" in x for x in pl["blockers"]["live"]))
+        self.assertIn("RouterLAN", pl["target"]["networks"])
+
+        # cold, two adapters on different networks, shut down first, ISO copied, same UUID kept
+        gl = self.vm(a, lambda d: d.get("iso"))
+        nets = ["RouterLAN", "VM Network"][:len(gl["hardware"]["nics"])]
+        r = m.migrate(a, b, gl["uuid"], "datastore1", nets, prog, "cold", shutdown=True, power_on=True)
+        self.assertEqual(r["mode"], "cold")
+        self.assertEqual(r["uuid"], gl["uuid"])
+        moved = b.get(f"/api/v1/vms/{gl['uuid']}")
+        self.assertEqual([n["source"] for n in moved["hardware"]["nics"]], nets)
+        self.assertEqual(moved["state"], "running")
+        self.assertIn(gl["iso"], [i["name"] for i in b.get("/api/v1/storage/isos")])
+        self.assertFalse(any(x["uuid"] == gl["uuid"] for x in a.get("/api/v1/vms")))
+
+        # PCI device: must be mapped or removed; snapshots move along
+        rt = self.vm(a, lambda d: d["hostdevs"])
+        if rt["state"] != "shutoff":
+            a.call("POST", f"/api/v1/vms/{rt['uuid']}/power/poweroff")
+        hd = rt["hostdevs"][0]["id"]
+        r = m.migrate(a, b, rt["uuid"], "ds1-zeus", ["VM Network"], prog, "cold",
+                      hostdevs={hd: {"type": "pci", "address": "0000:41:00.0"}})
+        self.assertEqual(b.get(f"/api/v1/vms/{r['uuid']}")["hostdevs"][0]["address"], "0000:41:00.0")
+        if db["state"] != "shutoff":
+            a.call("POST", f"/api/v1/vms/{db['uuid']}/power/poweroff")
+        r = m.migrate(a, b, db["uuid"], "datastore1", ["VM Network"], prog, "cold", keep_source=True)
+        self.assertNotEqual(r["uuid"], db["uuid"])
+        self.assertEqual(len(b.get(f"/api/v1/vms/{r['uuid']}")["snapshots"]), 2)
+        self.assertTrue(any(x["uuid"] == db["uuid"] for x in a.get("/api/v1/vms")))
+
+        # live: a running VM without snapshots or devices
+        lv = self.vm(a, lambda d: d["state"] == "running" and not d["snapshots"] and not d["hostdevs"]
+                     and not any(x["name"] == d["name"] for x in b.get("/api/v1/vms")))
+        with self.assertRaises(m.MigrationError):
+            m.migrate(a, b, db["uuid"], "datastore1", ["VM Network"], prog, "live")
+        r = m.migrate(a, b, lv["uuid"], "datastore1", ["VM Network"] * len(lv["hardware"]["nics"]), prog, "live")
+        self.assertEqual(r["mode"], "live")
+        self.assertEqual(b.get(f"/api/v1/vms/{lv['uuid']}")["state"], "running")
+        self.assertFalse(any(x["uuid"] == lv["uuid"] for x in a.get("/api/v1/vms")))
+
+        # an LSX-VE 1.3 target: no live, one network for all adapters, through an OVA
+        old = self.host("node03.t", 2, "--legacy")
+        self.assertEqual(m.migration_caps(old), {})
+        pl = m.plan(b, old, lv["uuid"])
+        self.assertFalse(pl["native"])
+        self.assertTrue(pl["blockers"]["live"])
+        with self.assertRaises(m.MigrationError):
+            m.migrate(b, old, lv["uuid"], "datastore1", ["VM Network", "RouterLAN"], prog, "cold", shutdown=True)
+        r = m.migrate(b, old, lv["uuid"], "datastore1", ["VM Network"], prog, "cold", shutdown=True)
+        self.assertEqual(r["mode"], "ova")
+        self.assertTrue(steps)
 
 
 class ApplianceTest(unittest.TestCase):

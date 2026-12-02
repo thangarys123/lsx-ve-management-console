@@ -24,10 +24,12 @@ of the hosts.
   Restart / Shut down host.
 * **Virtual machines.** Summary (guest OS, IP addresses, hardware, related objects), power operations,
   snapshots; the web console and "Open in the host client" open on the host itself.
-* **Migrate.** A VM moves to another host and datastore while it is powered off: the source host
-  exports it to an OVA, the console streams the file to the target host, which imports it; then the
-  transfer files and (unless kept) the original VM are deleted. No shared storage is needed
-  (`inventory/migrate.py`). There is no live migration.
+* **Migrate.** A VM moves to another host and datastore, with no shared storage (`inventory/migrate.py`).
+  With LSX-VE 1.4.0 on both hosts: **live** (the VM keeps running; the source host copies disks and memory
+  through a TLS tunnel to the target's HTTPS port) or **powered off** (disk files copied as they are; same UUID
+  and MAC addresses, snapshots, UEFI/TPM state, CD/DVD media with the ISO copied if missing, a network per
+  adapter, PCI/USB devices mapped to the target's or removed). Optional bandwidth limit. Older hosts fall back
+  to an OVA (powered off, new identity, one network). Live migration has not yet been run between real hosts.
 * **Recent Tasks / Alarms** at the bottom: the tasks and triggered alarms of the console and of every
   host, merged.
 * **Updates.** The console updates itself the way an LSX-VE host does (Updates tab of the console:

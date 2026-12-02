@@ -257,32 +257,99 @@ def register(ctx: Ctx) -> None:
         return json_response(rows)
 
     # -- migration ---------------------------------------------------------------------------------------
-    @handler
-    async def vm_migrate(req: Request) -> Response:
-        from ..inventory import migrate as mig
-        hid = hid_of(req)
-        uuid = v.string(req.params["uuid"], "uuid", 36, 36, re.compile(r"^[0-9a-fA-F-]{36}$"))
-        b = req.json()
-        dst_id = v.integer(v.require(b, "target_host_id"), "target_host_id", 1, 10 ** 9)
+    RE_VMUUID = re.compile(r"^[0-9a-fA-F-]{36}$")
+    RE_DEVID = re.compile(r"^(pci:[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]|usb:[0-9a-f]{4}:[0-9a-f]{4})$")
+    RE_PCI = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$")
+    RE_USBID = re.compile(r"^[0-9a-f]{4}$")
+
+    async def _two_hosts(hid: int, dst_id: int):
         if dst_id == hid:
             raise v.ValidationError("target_host_id", "choose another host")
-        ds = v.string(v.require(b, "target_datastore"), "target_datastore", 1, 64)
-        net = v.string(v.require(b, "network"), "network", 1, 64)
-        shutdown = v.boolean(b.get("shutdown", False), "shutdown")
-        power_on = v.boolean(b.get("power_on", False), "power_on")
-        keep = v.boolean(b.get("keep_source", False), "keep_source")
         src, dst = await call(inv.host, hid), await call(inv.host, dst_id)
         for h in (src, dst):
             if inv.host_view(h["id"])["status"] != "connected":
                 raise HTTPError(409, f"host {h['name'] or h['address']} is not connected", "host_not_connected")
-        name = next((x["name"] for x in inv.vms(hid) if x.get("uuid") == uuid), uuid)
+        return src, dst
+
+    @handler
+    async def vm_migrate_plan(req: Request) -> Response:
+        """What the Migrate dialog offers for one target host: modes, blockers, networks per adapter, devices."""
+        from ..inventory import migrate as mig
+        hid = hid_of(req)
+        uuid = v.string(req.params["uuid"], "uuid", 36, 36, RE_VMUUID)
+        dst_id = v.integer((req.query.get("target") or [""])[0], "target", 1, 10 ** 9)
+        src, dst = await _two_hosts(hid, dst_id)
+
+        def work():
+            sc, dc_ = inv.client(src, 60), inv.client(dst, 60)
+            sc.label, dc_.label = src["name"] or src["address"], dst["name"] or dst["address"]
+            return mig.plan(sc, dc_, uuid)
+        try:
+            return json_response(await call(work))
+        except mig.MigrationError as e:
+            raise HTTPError(409, str(e), "conflict")
+
+    def _hostdev_target(x, field):
+        if x is None or x == "":
+            return None
+        if not isinstance(x, dict):
+            raise v.ValidationError(field, "must be an object or null")
+        t = v.choice(x.get("type"), field + ".type", ("pci", "usb"))
+        if t == "pci":
+            return {"type": "pci", "address": v.string(str(x.get("address", "")).lower(), field + ".address", 12, 12,
+                                                       RE_PCI)}
+        return {"type": "usb", "vendor": v.string(str(x.get("vendor", "")).lower(), field + ".vendor", 4, 4, RE_USBID),
+                "product": v.string(str(x.get("product", "")).lower(), field + ".product", 4, 4, RE_USBID)}
+
+    @handler
+    async def vm_migrate(req: Request) -> Response:
+        from ..inventory import migrate as mig
+        hid = hid_of(req)
+        uuid = v.string(req.params["uuid"], "uuid", 36, 36, RE_VMUUID)
+        b = req.json()
+        dst_id = v.integer(v.require(b, "target_host_id"), "target_host_id", 1, 10 ** 9)
+        mode = v.choice(b.get("mode", "cold"), "mode", ("cold", "live"))
+        ds = v.string(v.require(b, "target_datastore"), "target_datastore", 1, 64)
+        if b.get("networks") is not None:
+            nets = v.list_of(b["networks"], "networks", lambda x, f: v.string(x, f, 1, 64), 16)
+        else:
+            nets = [v.string(v.require(b, "network"), "network", 1, 64)]
+        if not nets:
+            raise v.ValidationError("networks", "choose a network")
+        shutdown = v.boolean(b.get("shutdown", False), "shutdown")
+        power_on = v.boolean(b.get("power_on", False), "power_on")
+        keep = v.boolean(b.get("keep_source", False), "keep_source")
+        copy_isos = v.boolean(b.get("copy_isos", True), "copy_isos")
+        bw = v.integer(b.get("bandwidth_mib") or 0, "bandwidth_mib", 0, 100000)
+        hd_in = b.get("hostdevs") or {}
+        if not isinstance(hd_in, dict) or len(hd_in) > 16:
+            raise v.ValidationError("hostdevs", "must be an object")
+        hostdevs = {}
+        for k, val in hd_in.items():
+            if not RE_DEVID.match(str(k)):
+                raise v.ValidationError("hostdevs", f"bad device id {k!r}")
+            hostdevs[k] = _hostdev_target(val, f"hostdevs[{k}]")
+        if mode == "live" and keep:
+            raise v.ValidationError("keep_source", "a running VM moves; it cannot also stay on the source host")
+        src, dst = await _two_hosts(hid, dst_id)
+        vm = next((x for x in inv.vms(hid) if x.get("uuid") == uuid), None)
+        if vm is None:
+            raise HTTPError(404, "no such virtual machine on this host", "not_found")
+        name, state = vm.get("name") or uuid, vm.get("state")
+        # refuse at once what the task would only find out later
+        if mode == "cold" and state not in ("shutoff", None) and not (state == "running" and shutdown):
+            raise HTTPError(409, f"{name} is {state}: power it off, choose to shut the guest down first, or move it "
+                                 f"while it runs (live)", "vm_running")
+        if mode == "live" and state != "running":
+            raise HTTPError(409, f"{name} is {state}: only a running VM can be moved live", "vm_not_running")
         sname, dname = src["name"] or src["address"], dst["name"] or dst["address"]
 
         def work(t):
             sc, dc_ = inv.client(src, 120), inv.client(dst, 120)
             sc.label, dc_.label = sname, dname
             try:
-                res = mig.migrate(sc, dc_, uuid, ds, net, t.progress, shutdown, power_on, keep)
+                res = mig.migrate(sc, dc_, uuid, ds, nets, t.progress, mode, shutdown, power_on, keep, hostdevs,
+                                  copy_isos, bw)
             except mig.MigrationError as e:
                 raise RuntimeError(str(e))
             except HostError as e:
@@ -290,17 +357,21 @@ def register(ctx: Ctx) -> None:
             finally:
                 ctx.run_soon(inv.poll, hid)
                 ctx.run_soon(inv.poll, dst_id)
-            ctx.bus.event("info", "vm", f"{name} moved from {sname} to {dname}", f"vm:{res.get('uuid') or uuid}", name,
-                          req.username)
+            ctx.bus.event("info", "vm", f"{name} moved from {sname} to {dname}"
+                          + (" while running" if res.get("mode") == "live" else ""),
+                          f"vm:{res.get('uuid') or uuid}", name, req.username)
             return {**res, "host_id": dst_id}
 
-        ctx.audit(req, "vm.migrate", f"{sname}:{name}", target_host=dname, datastore=ds, network=net, keep_source=keep)
-        return json_response(ctx.tasks.submit("vm.migrate", f"Migrate {name} to {dname}", work, req.username,
-                                              f"vm:{uuid}", name, "vm"), 202)
+        ctx.audit(req, "vm.migrate", f"{sname}:{name}", target_host=dname, datastore=ds, networks=nets, mode=mode,
+                  keep_source=keep)
+        what = "live" if mode == "live" else "powered off"
+        return json_response(ctx.tasks.submit("vm.migrate", f"Migrate {name} to {dname} ({what})", work,
+                                              req.username, f"vm:{uuid}", name, "vm"), 202)
 
     r.add("GET", "/api/v1/inventory/updates", updates, "inventory.view")
     r.add("POST", "/api/v1/inventory/updates/check", updates_check, "hosts.update")
     r.add("POST", "/api/v1/hosts/{hid}/vms/{uuid}/migrate", vm_migrate, "vm.migrate")
+    r.add("GET", "/api/v1/hosts/{hid}/vms/{uuid}/migrate/plan", vm_migrate_plan, "vm.migrate")
     r.add("GET", "/api/v1/inventory/tree", tree, "inventory.view")
     r.add("GET", "/api/v1/inventory/summary", summary, "inventory.view")
     r.add("GET", "/api/v1/datacenters", dc_list, "inventory.view")
