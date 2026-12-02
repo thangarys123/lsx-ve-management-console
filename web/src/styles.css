@@ -561,7 +561,7 @@ dl.okv dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .sec-h { font-size: 13px; margin: 8px 0 2px; }
 .search { padding: 5px 8px; background: var(--bg); border: 1px solid var(--border-2); border-radius: var(--radius); color: var(--text); font: inherit; min-width: 220px; margin-right: 10px; }
 a.lnk { cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
-code.thumb { font-size: 11px; overflow-wrap: anywhere; word-break: break-all; }
+code.fingerprint { font-size: 11px; overflow-wrap: anywhere; word-break: break-all; }
 .wiz { display: flex; gap: 18px; min-height: 260px; }
 .wiz-steps { list-style: none; margin: 0; padding: 0 16px 0 0; border-right: 1px solid var(--border); min-width: 170px; font-size: 12.5px; color: var(--muted); }
 .wiz-steps li { padding: 5px 0; }

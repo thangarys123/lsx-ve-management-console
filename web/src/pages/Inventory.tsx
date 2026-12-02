@@ -467,7 +467,7 @@ function AddHostWizard({ dcId, onClose }: { dcId?: number; onClose: () => void }
             <div className="alert warn"><Icon name="warn" /><div className="grow">The certificate of <b>{probe.address}</b> cannot be verified by a certificate authority.
               Compare the thumbprint with the one shown on the host's console (F2 &gt; View Support Information) before you trust it.</div></div>
             <KV rows={[["Host", `${probe.host.hostname} (${probe.host.product} ${probe.host.version}, build ${probe.host.build})`],
-              ["SHA-256 thumbprint", <code className="thumb">{c.thumbprint}</code>], ["Subject", c.subject || "—"], ["Issuer", c.issuer || "—"],
+              ["SHA-256 thumbprint", <code className="fingerprint">{c.thumbprint}</code>], ["Subject", c.subject || "—"], ["Issuer", c.issuer || "—"],
               ["Valid until", c.not_after || "—"]]} />
           </>}
           {step === 2 && <>
@@ -477,7 +477,7 @@ function AddHostWizard({ dcId, onClose }: { dcId?: number; onClose: () => void }
             <Field label="Password"><input type="password" value={pw} autoComplete="new-password" onChange={(e) => setPw(e.target.value)} /></Field>
           </>}
           {step === 3 && <KV rows={[["Host", `${probe.host.hostname} (${probe.address}${probe.port !== 443 ? `:${probe.port}` : ""})`], ["Version", `LSX-VE ${probe.host.version}`],
-            ["Location", tree?.datacenters.find((d) => d.id === dc)?.name], ["Connect as", user], ["Thumbprint", <code className="thumb">{c?.thumbprint}</code>]]} />}
+            ["Location", tree?.datacenters.find((d) => d.id === dc)?.name], ["Connect as", user], ["Thumbprint", <code className="fingerprint">{c?.thumbprint}</code>]]} />}
           {err && <div className="alert err"><Icon name="error" /><div className="grow">{err}</div></div>}
           {step === 3 && <div className="small muted">The host is added by a task (Recent tasks). Its virtual machines keep running.</div>}
         </div>
@@ -589,7 +589,7 @@ export function HostView() {
             <Card title="Configuration">
               <KV rows={[["Image", s.os?.PRETTY_NAME ?? (s.version ? `LSX-VE ${s.version}` : "—")], ["Kernel", s.kernel],
                 ["Management address", `${h.address}${h.port !== 443 ? `:${h.port}` : ""}`],
-                ["Certificate thumbprint", <code className="thumb small">{h.thumbprint}</code>],
+                ["Certificate thumbprint", <code className="fingerprint small">{h.thumbprint}</code>],
                 ["Added", `${ts(h.added)} by ${h.added_by || "—"}`], ["Last read", ago(h.last_ok)]]} />
             </Card>
             <Card title="Alarms">
@@ -660,7 +660,7 @@ function ConnectDialog({ h, onClose }: { h: any; onClose: () => void }) {
       <div className="form">
         {newCert && <>
           <div className="alert warn"><Icon name="warn" /><div className="grow">The host now presents a different certificate. Trust it only if you replaced or regenerated the certificate on the host.</div></div>
-          {cert && <KV rows={[["Old thumbprint", <code className="thumb">{h.thumbprint}</code>], ["New thumbprint", <code className="thumb">{cert.thumbprint}</code>], ["Subject", cert.subject || "—"]]} />}
+          {cert && <KV rows={[["Old thumbprint", <code className="fingerprint">{h.thumbprint}</code>], ["New thumbprint", <code className="fingerprint">{cert.thumbprint}</code>], ["Subject", cert.subject || "—"]]} />}
         </>}
         {needCreds && <div className="small muted">The host no longer accepts the console's token (it was disconnected on the host, or the lsxmc account was changed). Join it again with an administrator account.</div>}
         {!needCreds && <label className="check"><input type="checkbox" checked={creds} onChange={(e) => setCreds(e.target.checked)} /> Join the host again with an administrator account (new token)</label>}

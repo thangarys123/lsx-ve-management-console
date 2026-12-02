@@ -5,6 +5,14 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-02
+
+Update **1.0.1** (build 20261202-1406): the certificate thumbprint on a host's Summary shows as text again.
+
+### Fixed
+- Host Summary, Add host and Reconnect showed the certificate thumbprint as a large black box (the style of the
+  console preview was applied to it); it is shown as wrapped monospace text again.
+
 ## [1.0.0] - 2026-12-02
 
 Update **1.0.0** (build 20261202-0800): first release of the LSX-VE Management Console.
