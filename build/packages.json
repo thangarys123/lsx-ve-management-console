@@ -1,0 +1,68 @@
+{
+  "upstream": {
+    "baseos": "https://dl.rockylinux.org/pub/rocky/9.9/BaseOS/x86_64/os/",
+    "appstream": "https://dl.rockylinux.org/pub/rocky/9.9/AppStream/x86_64/os/",
+    "extras": {
+      "url": "https://dl.rockylinux.org/pub/rocky/9.9/extras/x86_64/os/",
+      "only": [
+        "epel-release"
+      ]
+    },
+    "epel": {
+      "url": "https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/",
+      "only": [
+        "htop",
+        "nload"
+      ]
+    }
+  },
+  "packages": [
+    "parted",
+    "xfsprogs",
+    "e2fsprogs",
+    "tuned",
+    "chrony",
+    "firewalld",
+    "NetworkManager",
+    "openssh-server",
+    "policycoreutils-python-utils",
+    "dmidecode",
+    "pciutils",
+    "iputils",
+    "openssl",
+    "python3",
+    "gnupg2",
+    "wget",
+    "epel-release",
+    "htop",
+    "mc",
+    "nano",
+    "net-tools",
+    "nload",
+    "rsyslog",
+    "rsyslog-gnutls",
+    "logrotate",
+    "net-snmp",
+    "tar",
+    "xz",
+    "gzip",
+    "bzip2",
+    "zstd",
+    "rsync"
+  ],
+  "host_packages": [
+    "htop",
+    "nload",
+    "nano",
+    "mc",
+    "net-tools",
+    "rsyslog-gnutls"
+  ],
+  "exclude": [
+    "^cockpit",
+    "^webmin",
+    ".*-devel$",
+    ".*[.]i686$",
+    "^vim-"
+  ]
+}

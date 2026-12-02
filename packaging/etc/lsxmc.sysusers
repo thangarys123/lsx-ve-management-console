@@ -1,0 +1,3 @@
+# LSX-MC unprivileged service account
+u lsxmc - "LSX-MC management service" /var/lib/lsxmc /sbin/nologin
+m lsxmc systemd-journal

@@ -1,0 +1,74 @@
+# LSX-MC @VERSION@ installer kickstart - TEXT MODE (console dialog, also for serial/headless consoles)
+#
+# The interactive part (disk, network, host name, administrator) is handled by
+# the %pre script below, which writes /tmp/lsxmc-ks.cfg. The base system is
+# Rocky Linux @BASEVER@ (Minimal) plus the LSX-MC package repository on this
+# media (variant "LSXMC" in .treeinfo).
+
+text
+skipx
+firstboot --disable
+lang en_US.UTF-8
+keyboard --xlayouts=us
+selinux --enforcing
+firewall --enabled --service=ssh --port=443:tcp,80:tcp
+services --enabled=NetworkManager,chronyd,firewalld,sshd,tuned,rsyslog
+reboot --eject
+
+%include /tmp/lsxmc-ks.cfg
+
+%packages --exclude-weakdeps --inst-langs=en_US
+@core
+-cockpit*
+-vim*
+-kexec-tools
+@PACKAGES@
+%end
+
+%pre --interpreter=/usr/bin/python3 --erroronfail
+@SETUP@
+%end
+
+%post --nochroot --erroronfail --log=/tmp/lsxmc-post-nochroot.log
+set -e
+ROOT="${ANA_INSTALL_PATH:-/mnt/sysimage}"
+[ -d "$ROOT/etc" ] || ROOT=/mnt/sysroot
+MEDIA="$(cat /tmp/lsxmc-media 2>/dev/null || true)"
+if [ -z "$MEDIA" ] || [ ! -d "$MEDIA/lsxmc/python" ]; then
+    MEDIA=""
+    for d in /run/install/repo /run/install/sources/*; do
+        if [ -d "$d/lsxmc/python" ]; then MEDIA="$d"; break; fi
+    done
+fi
+if [ -z "$MEDIA" ]; then
+    for m in $(awk '{print $2}' /proc/mounts); do
+        if [ -d "$m/lsxmc/python" ]; then MEDIA="$m"; break; fi
+    done
+fi
+[ -n "$MEDIA" ] || { echo "LSX-MC payload not found on the installation media" >&2; exit 1; }
+echo "copying LSX-MC payload from $MEDIA to $ROOT"
+rm -rf "$ROOT/var/tmp/lsxmc-payload"
+cp -r "$MEDIA/lsxmc" "$ROOT/var/tmp/lsxmc-payload"
+install -d -m 0750 "$ROOT/etc/lsxmc"
+install -m 0600 /tmp/lsxmc-admin.json "$ROOT/etc/lsxmc/firstboot-admin.json"
+install -m 0600 /tmp/lsxmc-hw.json "$ROOT/etc/lsxmc/install-hardware.json"
+cp /tmp/lsxmc-post-nochroot.log "$ROOT/root/" 2>/dev/null || true
+%end
+
+%post --erroronfail --log=/root/lsxmc-install.log
+set -e
+LSXMC_OFFLINE=1 bash /var/tmp/lsxmc-payload/install-lsxmc.sh /var/tmp/lsxmc-payload
+chown lsxmc:lsxmc /etc/lsxmc/firstboot-admin.json /etc/lsxmc/install-hardware.json
+rm -rf /var/tmp/lsxmc-payload
+
+# product identity in the boot menu
+for f in /boot/loader/entries/*.conf; do
+    [ -f "$f" ] && sed -i -E 's/^title Rocky Linux[^(]*/title LSX-MC @VERSION@ /' "$f"
+done
+sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="LSX-MC"/' /etc/default/grub || true
+grep -q '^GRUB_DISTRIBUTOR' /etc/default/grub || echo 'GRUB_DISTRIBUTOR="LSX-MC"' >> /etc/default/grub
+
+# keep the journal across reboots for diagnostics
+mkdir -p /var/log/journal
+echo "LSX-MC @VERSION@ installed $(date -u +%FT%TZ)" > /etc/lsxmc/installed
+%end

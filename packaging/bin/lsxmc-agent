@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+# LSX-MC launcher - lsxmc.agent.server
+import sys
+sys.path.insert(0, "/usr/lib/lsxmc/python")
+import runpy
+runpy.run_module("lsxmc.agent.server", run_name="__main__", alter_sys=True)

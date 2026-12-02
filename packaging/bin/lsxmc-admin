@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+# LSX-MC local administration CLI
+import sys
+sys.path.insert(0, "/usr/lib/lsxmc/python")
+from lsxmc.api.admin import main
+sys.exit(main())

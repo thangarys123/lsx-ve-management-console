@@ -1,0 +1,5 @@
+d /run/lsxmc 0750 root lsxmc -
+d /var/lib/lsxmc 0750 lsxmc lsxmc -
+d /var/log/lsxmc 0750 lsxmc lsxmc -
+d /etc/lsxmc 0750 lsxmc lsxmc -
+d /etc/lsxmc/tls 0750 lsxmc lsxmc -

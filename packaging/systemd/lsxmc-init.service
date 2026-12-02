@@ -1,0 +1,15 @@
+[Unit]
+Description=LSX-MC Core host initialisation
+DefaultDependencies=yes
+After=local-fs.target NetworkManager-wait-online.service systemd-modules-load.service
+Wants=NetworkManager-wait-online.service
+Before=lsxmc-agent.service lsxmc-api.service lsxmc-dcui.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/lsxmc/lsxmc-init
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

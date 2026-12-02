@@ -1,0 +1,267 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Inventory API: datacenters, hosts, VMs, containers, datastores, networks, tasks and alarms of every host,
+and a narrow pass-through for the host operations the console offers (an allow-list, never the whole host API)."""
+from __future__ import annotations
+
+import re
+import urllib.parse
+
+from ..common import validate as v
+from ..inventory.client import HostError
+from .context import Ctx, handler
+from .httpd import HTTPError, Request, Response, json_response
+
+# operations on a host the console passes through: (method, path regex, console permission, audit action)
+# GETs only read; every other entry is a real operation of the LSX-VE host API.
+_U = r"[0-9a-fA-F-]{36}"
+_N = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+PASS = [
+    ("GET", rf"/api/v1/vms/{_U}", "inventory.view", ""),
+    ("GET", rf"/api/v1/vms/{_U}/snapshots", "inventory.view", ""),
+    ("GET", rf"/api/v1/vms/{_U}/metrics", "inventory.view", ""),
+    ("GET", rf"/api/v1/containers/{_N}", "inventory.view", ""),
+    ("GET", r"/api/v1/host/hardware", "inventory.view", ""),
+    ("GET", r"/api/v1/host/metrics", "inventory.view", ""),
+    ("GET", r"/api/v1/host/update/history", "inventory.view", ""),
+    ("GET", r"/api/v1/network/vswitches", "inventory.view", ""),
+    ("GET", r"/api/v1/events", "inventory.view", ""),
+    ("GET", r"/api/v1/tasks/[0-9a-f]{16}", "inventory.view", ""),
+    ("POST", rf"/api/v1/vms/{_U}/power/(start|shutdown|reboot|reset|poweroff|suspend|resume)", "vm.power", "vm.power"),
+    ("POST", rf"/api/v1/vms/{_U}/snapshots", "vm.snapshot", "vm.snapshot.create"),
+    ("POST", rf"/api/v1/vms/{_U}/snapshots/{_N}/revert", "vm.snapshot", "vm.snapshot.revert"),
+    ("DELETE", rf"/api/v1/vms/{_U}/snapshots/{_N}", "vm.snapshot", "vm.snapshot.delete"),
+    ("POST", rf"/api/v1/containers/{_N}/power/(start|stop|shutdown|restart|freeze|unfreeze)", "vm.power", "ct.power"),
+    ("PUT", r"/api/v1/host/maintenance", "hosts.maintenance", "host.maintenance"),
+    ("POST", r"/api/v1/host/update/check", "hosts.update", "host.update.check"),
+    ("POST", r"/api/v1/host/update/install", "hosts.update", "host.update.install"),
+    ("POST", r"/api/v1/host/power", "hosts.power", "host.power"),
+]
+PASS_RX = [(m, re.compile("^" + p + "$"), perm, act) for m, p, perm, act in PASS]
+MAX_PASS_BODY = 64 * 1024
+
+
+def _host_error(e: HostError) -> HTTPError:
+    if e.kind == "http":
+        return HTTPError(e.status if 400 <= e.status < 500 else 502, e.message, e.code or "host_error")
+    if e.kind == "auth":
+        return HTTPError(502, f"the host refused the console: {e.message}", "host_auth")
+    if e.kind == "thumbprint":
+        return HTTPError(502, e.message, "host_thumbprint")
+    return HTTPError(504 if "timed out" in e.message else 502, e.message, "host_unreachable")
+
+
+def register(ctx: Ctx) -> None:
+    r = ctx.router
+    inv = ctx.inventory
+
+    def hid_of(req: Request, key: str = "hid") -> int:
+        return v.integer(req.params[key], key, 1, 10 ** 9)
+
+    async def call(fn, *a, **kw):
+        try:
+            return await ctx.run(fn, *a, **kw)
+        except HostError as e:
+            raise _host_error(e)
+        except LookupError as e:
+            raise HTTPError(404, str(e).strip("'\""), "not_found")
+        except ValueError as e:
+            if isinstance(e, v.ValidationError):
+                raise
+            raise HTTPError(409, str(e), "conflict")
+
+    # -- tree and summaries ----------------------------------------------------------------------
+    @handler
+    async def tree(req: Request) -> Response:
+        return json_response(await call(inv.tree))
+
+    @handler
+    async def summary(req: Request) -> Response:
+        dc = req.q("datacenter")
+        return json_response(await call(inv.totals, v.integer(dc, "datacenter", 1, 10 ** 9) if dc else None))
+
+    # -- datacenters -------------------------------------------------------------------------------
+    @handler
+    async def dc_list(req: Request) -> Response:
+        return json_response(await call(inv.datacenters))
+
+    @handler
+    async def dc_create(req: Request) -> Response:
+        dc = await call(inv.add_datacenter, req.json().get("name"))
+        ctx.audit(req, "inventory.datacenter.create", dc["name"])
+        ctx.bus.event("info", "inventory", f"Datacenter {dc['name']} created", f"dc:{dc['id']}", dc["name"], req.username)
+        ctx.bus.broadcast("inventory", {"datacenter": dc["id"]})
+        return json_response(dc, 201)
+
+    @handler
+    async def dc_update(req: Request) -> Response:
+        dc = await call(inv.rename_datacenter, hid_of(req, "dc"), req.json().get("name"))
+        ctx.audit(req, "inventory.datacenter.rename", dc["name"])
+        ctx.bus.broadcast("inventory", {"datacenter": dc["id"]})
+        return json_response(dc)
+
+    @handler
+    async def dc_delete(req: Request) -> Response:
+        dc = await call(inv.remove_datacenter, hid_of(req, "dc"))
+        ctx.audit(req, "inventory.datacenter.delete", dc["name"])
+        ctx.bus.event("info", "inventory", f"Datacenter {dc['name']} removed", f"dc:{dc['id']}", dc["name"], req.username)
+        ctx.bus.broadcast("inventory", {"datacenter": dc["id"]})
+        return json_response({"ok": True})
+
+    # -- hosts -------------------------------------------------------------------------------------
+    @handler
+    async def host_list(req: Request) -> Response:
+        dc = req.q("datacenter")
+        rows = await call(lambda: [inv.host_view(h["id"]) for h in inv.hosts()])
+        if dc:
+            rows = [h for h in rows if h["datacenter_id"] == v.integer(dc, "datacenter", 1, 10 ** 9)]
+        return json_response(rows)
+
+    @handler
+    async def host_probe(req: Request) -> Response:
+        b = req.json()
+        return json_response(await call(inv.probe, b.get("address"), b.get("port", 443)))
+
+    @handler
+    async def host_add(req: Request) -> Response:
+        b = req.json()
+        dc = v.integer(v.require(b, "datacenter_id"), "datacenter_id", 1, 10 ** 9)
+
+        def work(t):
+            t.progress(10, f"Connecting to {b.get('address')}")
+            h = inv.add_host(dc, b.get("address"), b.get("port", 443), b.get("username"), b.get("password"),
+                             b.get("thumbprint"), req.username)
+            ctx.bus.event("info", "inventory", f"Host {h['name']} added to the inventory", f"host:{h['id']}", h["name"],
+                          req.username)
+            return {"host": h["id"], "name": h["name"]}
+
+        address = str(b.get("address", ""))[:253]
+        ctx.audit(req, "inventory.host.add", address)
+        return json_response(ctx.tasks.submit("inventory.host.add", f"Add host {address}", work, req.username,
+                                              f"host-add:{address}", address, "inventory"), 202)
+
+    @handler
+    async def host_get(req: Request) -> Response:
+        return json_response(await call(inv.host_view, hid_of(req), True))
+
+    @handler
+    async def host_update(req: Request) -> Response:
+        b = req.json()
+        hid = hid_of(req)
+        if "datacenter_id" in b:
+            h = await call(inv.move_host, hid, v.integer(b["datacenter_id"], "datacenter_id", 1, 10 ** 9))
+            ctx.audit(req, "inventory.host.move", h["name"])
+        return json_response(await call(inv.host_view, hid, True))
+
+    @handler
+    async def host_connect(req: Request) -> Response:
+        b = req.json()
+        hid = hid_of(req)
+        h = await call(inv.reconnect, hid, b.get("username"), b.get("password"), b.get("thumbprint"), req.username)
+        ctx.audit(req, "inventory.host.connect", h["name"], rejoined=bool(b.get("username")))
+        return json_response(h)
+
+    @handler
+    async def host_certificate(req: Request) -> Response:
+        return json_response(await call(inv.certificate, hid_of(req)))
+
+    @handler
+    async def host_disconnect(req: Request) -> Response:
+        h = await call(inv.disconnect, hid_of(req))
+        ctx.audit(req, "inventory.host.disconnect", h["name"])
+        ctx.bus.event("info", "inventory", f"Host {h['name']} disconnected", f"host:{h['id']}", h["name"], req.username)
+        return json_response(h)
+
+    @handler
+    async def host_remove(req: Request) -> Response:
+        res = await call(inv.remove_host, hid_of(req))
+        ctx.audit(req, "inventory.host.remove", res["host"], released=res["released"])
+        ctx.bus.event("info" if res["released"] else "warning", "inventory",
+                      f"Host {res['host']} removed from the inventory"
+                      + ("" if res["released"] else " (it did not answer: disconnect it on the host itself, "
+                                                    "Manage > Security & users)"), "", res["host"], req.username)
+        return json_response(res)
+
+    @handler
+    async def host_refresh(req: Request) -> Response:
+        hid = hid_of(req)
+        await call(inv.poll, hid)
+        return json_response(await call(inv.host_view, hid, True))
+
+    # -- objects of all hosts ------------------------------------------------------------------------
+    def lister(fn):
+        @handler
+        async def h(req: Request) -> Response:
+            host = req.q("host")
+            dc = req.q("datacenter")
+            rows = await call(fn, v.integer(host, "host", 1, 10 ** 9) if host else None)
+            if dc:
+                d = v.integer(dc, "datacenter", 1, 10 ** 9)
+                rows = [x for x in rows if x.get("datacenter_id") == d]
+            return json_response(rows)
+        return h
+
+    @handler
+    async def tasks(req: Request) -> Response:
+        own = ctx.tasks.list(50, None)
+        hosts = await call(inv.tasks, 50)
+        rows = [{**t, "host_id": None, "host_name": ""} for t in own] + hosts
+        rows.sort(key=lambda t: t.get("created") or 0, reverse=True)
+        return json_response(rows[:v.integer(req.q("limit", "60"), "limit", 1, 500)])
+
+    @handler
+    async def alarms(req: Request) -> Response:
+        own = [{**a, "host_id": None, "host_name": "", "source": "console"} for a in ctx.alarms.list()
+               if not a.get("acknowledged")]
+        return json_response(own + await call(inv.alarms))
+
+    # -- pass-through of the allowed host operations ----------------------------------------------------
+    @handler
+    async def passthrough(req: Request) -> Response:
+        hid = hid_of(req)
+        path = "/" + req.params["rest"]
+        if ".." in path or "//" in path:
+            raise HTTPError(400, "bad path", "bad_path")
+        rule = next(((perm, act) for m, rx, perm, act in PASS_RX if m == req.method and rx.match(path)), None)
+        if not rule:
+            raise HTTPError(403, "This host operation is not available through the console", "not_allowed")
+        perm, act = rule
+        if perm not in req.permissions:
+            raise HTTPError(403, f"Permission '{perm}' required", "forbidden")
+        h = await call(inv.host, hid)
+        q = {k: req.q(k) for k in ("since", "limit", "category", "severity") if req.q(k) is not None}
+        full = path + ("?" + urllib.parse.urlencode(q) if q else "")
+        body = None
+        if req.method != "GET":
+            if len(req.body or b"") > MAX_PASS_BODY:
+                raise HTTPError(413, "request too large", "too_large")
+            body = req.json()
+        res = await call(lambda: inv.client(h, 60).call(req.method, full, body))
+        if act:
+            ctx.audit(req, act, f"{h['name'] or h['address']}:{path}")
+            ctx.run_soon(inv.poll, hid)
+        return json_response(res if res is not None else {"ok": True})
+
+    r.add("GET", "/api/v1/inventory/tree", tree, "inventory.view")
+    r.add("GET", "/api/v1/inventory/summary", summary, "inventory.view")
+    r.add("GET", "/api/v1/datacenters", dc_list, "inventory.view")
+    r.add("POST", "/api/v1/datacenters", dc_create, "inventory.manage")
+    r.add("PATCH", "/api/v1/datacenters/{dc}", dc_update, "inventory.manage")
+    r.add("DELETE", "/api/v1/datacenters/{dc}", dc_delete, "inventory.manage")
+    r.add("GET", "/api/v1/hosts", host_list, "inventory.view")
+    r.add("POST", "/api/v1/hosts/probe", host_probe, "inventory.manage")
+    r.add("POST", "/api/v1/hosts", host_add, "inventory.manage")
+    r.add("GET", "/api/v1/hosts/{hid}", host_get, "inventory.view")
+    r.add("PATCH", "/api/v1/hosts/{hid}", host_update, "inventory.manage")
+    r.add("POST", "/api/v1/hosts/{hid}/connect", host_connect, "inventory.manage")
+    r.add("POST", "/api/v1/hosts/{hid}/certificate", host_certificate, "inventory.manage")
+    r.add("POST", "/api/v1/hosts/{hid}/disconnect", host_disconnect, "inventory.manage")
+    r.add("POST", "/api/v1/hosts/{hid}/refresh", host_refresh, "inventory.view")
+    r.add("DELETE", "/api/v1/hosts/{hid}", host_remove, "inventory.manage")
+    r.add("GET", "/api/v1/inventory/vms", lister(inv.vms), "inventory.view")
+    r.add("GET", "/api/v1/inventory/containers", lister(inv.containers), "inventory.view")
+    r.add("GET", "/api/v1/inventory/datastores", lister(inv.datastores), "inventory.view")
+    r.add("GET", "/api/v1/inventory/networks", lister(inv.networks), "inventory.view")
+    r.add("GET", "/api/v1/inventory/tasks", tasks, "inventory.view")
+    r.add("GET", "/api/v1/inventory/alarms", alarms, "inventory.view")
+    for m in ("GET", "POST", "PUT", "DELETE"):
+        r.add(m, "/api/v1/hosts/{hid}/(?P<rest>api/v1/.+)", passthrough, "inventory.view")
