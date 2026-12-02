@@ -5,6 +5,14 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-02
+
+Update **1.1.1** (build 20261202-1536): the console is marked as a Public Development Test Build.
+
+### Changed
+- The web client marks the product as a **Public Development Test Build**, like LSX-VE: a label in the top bar
+  and an Edition line on the console summary.
+
 ## [1.1.0] - 2026-12-02
 
 Update **1.1.0** (build 20261202-1526): directory logins (Active Directory / LDAP), moving VMs between hosts, and one update check for all hosts.

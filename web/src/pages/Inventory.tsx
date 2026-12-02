@@ -342,7 +342,7 @@ export function ConsoleView() {
         {tab === "summary" && <>
           <div className="sum-top">
             <span className="sum-icon"><Icon name="vcenter" size={56} /></span>
-            <KV rows={[["Product", tree.console.product], ["Version", tree.console.version], ["Build", tree.console.build],
+            <KV rows={[["Product", tree.console.product], ["Edition", "Public Development Test Build"], ["Version", tree.console.version], ["Build", tree.console.build],
               ["Datacenters", tree.datacenters.length], ["Hosts", tot.data?.hosts ?? "—"], ["Virtual machines", tot.data?.vms ?? "—"],
               ["Containers", tot.data?.containers ?? "—"]]} />
             <div className="grow" />
