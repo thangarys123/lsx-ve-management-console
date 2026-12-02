@@ -8,9 +8,12 @@ import time
 from collections import defaultdict, deque
 from typing import Deque, Dict, Optional, Tuple
 
-from ..common import security
+from ..common import log, security
 from ..common.db import Database
+from . import directory
 from .httpd import HTTPError, Request, Response, Route, json_response
+
+LOG = log.setup("lsxmc.auth")
 
 COOKIE = "lsxmc_session"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -84,15 +87,22 @@ class AuthService:
             self.db.audit(username, ip, "auth.login", username, "locked")
             raise HTTPError(429, "Account temporarily locked after repeated failures. Try again later.", "locked")
         user = self.db.one("SELECT * FROM users WHERE username=?", (username,))
-        if not user:
+        if (not user or user["source"] == "ldap") and directory.load(self.db)["enabled"]:
+            user = self._directory_login(username, password, user, ip)
+            ok = bool(user) and bool(user["enabled"])
+        elif user and user["source"] == "ldap":      # directory turned off: its accounts cannot log in
             security.dummy_verify(password)
-        ok = bool(user) and security.verify_password(password, user["password_hash"]) and bool(user["enabled"])
+            ok = False
+        else:
+            if not user:
+                security.dummy_verify(password)
+            ok = bool(user) and security.verify_password(password, user["password_hash"]) and bool(user["enabled"])
         if not ok:
             self.limiter.hit(f"login-fail:{username}", 10 ** 6, lock_s)
             self.db.audit(username, ip, "auth.login", username, "failure")
             raise HTTPError(401, "Invalid user name or password", "invalid_credentials")
         self.limiter.clear(f"login-fail:{username}")
-        if security.needs_rehash(user["password_hash"]):
+        if user["source"] == "local" and security.needs_rehash(user["password_hash"]):
             # e.g. an account imported with the root password hash by the GUI installer
             self.db.execute("UPDATE users SET password_hash=? WHERE id=?",
                             (security.hash_password(password), user["id"]))
@@ -104,6 +114,40 @@ class AuthService:
         self.db.execute("UPDATE users SET last_login=? WHERE id=?", (now, user["id"]))
         self.db.audit(username, ip, "auth.login", username, "success")
         return user, token, csrf
+
+    def _directory_login(self, username: str, password: str, user: Optional[dict], ip: str) -> Optional[dict]:
+        """Check the password with the directory; create or refresh the user's directory account."""
+        name = username.lower()
+        try:
+            info = directory.authenticate(directory.load(self.db), name, password)
+        except directory.AuthFailed as e:
+            self.db.audit(username, ip, "auth.login.directory", username, "failure", {"reason": str(e)})
+            return None
+        except directory.DirectoryDown as e:
+            LOG.warning("directory login of %s failed: %s", username, e)
+            self.db.audit(username, ip, "auth.login.directory", username, "error", {"reason": str(e)})
+            raise HTTPError(503, "The directory server cannot be reached. Local accounts can still log in.",
+                            "directory_unavailable")
+        if not self.db.one("SELECT name FROM roles WHERE name=?", (info["role"],)):
+            self.db.audit(username, ip, "auth.login.directory", username, "failure",
+                          {"reason": f"mapped role {info['role']} does not exist"})
+            return None
+        full = (info["full_name"] or "")[:100]
+        if user is None:
+            user = self.db.one("SELECT * FROM users WHERE username=?", (name,))
+        if user is None:
+            now = time.time()
+            self.db.execute("INSERT INTO users(username, full_name, password_hash, role, enabled, must_change_password,"
+                            " created, password_changed, source, external_dn) VALUES(?,?,?,?,1,0,?,?,'ldap',?)",
+                            (name, full, "!directory", info["role"], now, now, info["dn"][:500]))
+            self.db.audit("system", ip, "security.user.create", name, "success",
+                          {"source": "ldap", "role": info["role"]})
+        elif user["source"] != "ldap":
+            return None
+        else:
+            self.db.execute("UPDATE users SET role=?, full_name=?, external_dn=? WHERE id=?",
+                            (info["role"], full or user["full_name"], info["dn"][:500], user["id"]))
+        return self.db.one("SELECT * FROM users WHERE username=?", (name,))
 
     def logout(self, token: str) -> None:
         self.db.execute("DELETE FROM sessions WHERE token_hash=?", (security.token_digest(token),))
@@ -184,4 +228,5 @@ def user_public(u: dict, perms: frozenset = frozenset()) -> dict:
         "id": u["id"], "username": u["username"], "full_name": u["full_name"], "role": u["role"],
         "enabled": bool(u["enabled"]), "must_change_password": bool(u["must_change_password"]),
         "created": u["created"], "last_login": u["last_login"], "permissions": sorted(perms),
+        "source": u.get("source") or "local", "external_dn": u.get("external_dn") or "",
     }

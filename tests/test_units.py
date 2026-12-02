@@ -222,6 +222,151 @@ class PassThroughTest(unittest.TestCase):
             self.assertIn(perm, perms)
 
 
+class LdapTest(unittest.TestCase):
+    def test_filters(self):
+        from lsxmc.common import ldap
+        for f in ("(uid=jdoe)", "uid=jdoe", "(&(objectClass=user)(sAMAccountName=j\\2adoe))", "(|(a=1)(!(b=*)))",
+                  "(cn=J*D*e)", "(member:1.2.840.113556.1.4.1941:=CN=x,DC=y)", "(uidNumber>=1000)"):
+            self.assertTrue(ldap.parse_filter(f).startswith(bytes([ldap.parse_filter(f)[0]])), f)
+        self.assertEqual(ldap.parse_filter("(uid=a)"), ldap.tlv(0xA3, ldap.ber_str("uid") + ldap.ber_str("a")))
+        self.assertEqual(ldap.parse_filter("(cn=*)"), ldap.ber_str("cn", 0x87))
+        for bad in ("(uid=a", "(&)", "((uid=a))", "(=a)", "(uid=a)x", "(cn=\\zz)"):
+            with self.assertRaises(ldap.LdapError, msg=bad):
+                ldap.parse_filter(bad)
+        self.assertEqual(ldap.escape("a*(b)\\"), "a\\2a\\28b\\29\\5c")
+        # an escaped user name cannot widen the user filter
+        self.assertEqual(ldap.parse_filter(f"(uid={ldap.escape('*)(uid=*')})")[0], 0xA3)
+        self.assertEqual(ldap.normalize_dn("CN=LSX Admins, OU=Groups ,DC=Lab,DC=local"),
+                         "cn=lsx admins,ou=groups,dc=lab,dc=local")
+        for i in (0, 1, 127, 128, 255, 256, 65535, 2 ** 31 - 1, -1):
+            tag, c, _ = ldap.decode(ldap.ber_int(i))
+            self.assertEqual(ldap._int(c), i)
+        tag, c, end = ldap.decode(ldap.ber_str("x" * 300))
+        self.assertEqual((len(c), end), (300, 304))
+
+
+class DirectoryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "tests"))
+        import fake_ldap
+        cls.srv = fake_ldap.start()
+        cls.url = f"ldap://127.0.0.1:{cls.srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def cfg(self, **kw):
+        from lsxmc.api import directory as d
+        base = {"enabled": True, "type": "ad", "servers": [self.url], "bind_dn": "CN=svc-lsxmc,OU=Service,DC=lab,DC=local",
+                "bind_password": "Svc-Passw0rd!", "user_base_dn": "DC=lab,DC=local",
+                "role_mappings": [{"group": "CN=LSX Admins,OU=Groups,DC=lab,DC=local", "role": "Administrator"},
+                                  {"group": "cn=lsx viewers, ou=groups, dc=lab, dc=local", "role": "ReadOnly"}]}
+        base.update(kw)
+        return d.validate(base, d.DEFAULTS)
+
+    def test_authenticate(self):
+        from lsxmc.api import directory as d
+        cfg = self.cfg()
+        u = d.authenticate(cfg, "jdoe", "Passw0rd!")
+        self.assertEqual((u["role"], u["full_name"]), ("Administrator", "John Doe"))
+        # asmith is in LSX Operators, which is nested in LSX Viewers (AD matching rule in chain)
+        self.assertEqual(d.authenticate(cfg, "asmith", "Passw0rd!")["role"], "ReadOnly")
+        for user, pw in (("jdoe", "wrong"), ("nobody", "Passw0rd!"), ("ghost", "Passw0rd!"), ("jdoe", ""),
+                         ("*", "Passw0rd!"), ("j)(x=*", "Passw0rd!")):
+            with self.assertRaises(d.AuthFailed, msg=user):
+                d.authenticate(cfg, user, pw)
+        # memberOf reads direct groups only: asmith's nested group does not count then
+        with self.assertRaises(d.AuthFailed):
+            d.authenticate(self.cfg(group_mode="member_of"), "asmith", "Passw0rd!")
+        with self.assertRaises(d.DirectoryDown):
+            d.authenticate(self.cfg(bind_password="bad"), "jdoe", "Passw0rd!")
+        with self.assertRaises(d.DirectoryDown):
+            d.authenticate(self.cfg(servers=["ldap://127.0.0.1:1"], timeout=2), "jdoe", "Passw0rd!")
+        # the second server answers when the first does not
+        self.assertEqual(d.authenticate(self.cfg(servers=["ldap://127.0.0.1:1", self.url]), "jdoe", "Passw0rd!")["role"],
+                         "Administrator")
+        res = d.test(cfg, "asmith", "Passw0rd!")
+        self.assertTrue(res["ok"])
+        self.assertEqual([s["step"] for s in res["steps"]], ["Connect", "Service account", "Find user", "Password",
+                                                             "Groups", "Role"])
+
+    def test_validation(self):
+        from lsxmc.api import directory as d
+        for bad in ({"servers": ["http://x"]}, {"user_filter": "(uid=x)"}, {"role_mappings": []},
+                    {"user_base_dn": ""}, {"ca_certificate": "nope"}, {"group_filter": "(&"}):
+            with self.assertRaises(v.ValidationError, msg=str(bad)):
+                self.cfg(**bad)
+        cfg = self.cfg()
+        kept = d.validate({"bind_password": ""}, cfg)
+        self.assertEqual(kept["bind_password"], "Svc-Passw0rd!")
+        self.assertNotIn("bind_password", d.public(cfg))
+
+    def test_login_flow(self):
+        import json
+        from lsxmc.api import auth as am, directory as d
+        from lsxmc.common import security
+        tmp = tempfile.mkdtemp()
+        db = dbmod.Database(Path(tmp) / "t.db")
+        try:
+            dbmod.create_user(db, "admin", security.hash_password("Local-Passw0rd!"), "Administrator")
+            db.set_meta(d.META_KEY, json.dumps(self.cfg()))
+            a = am.AuthService(db, {"login_max_failures": 5, "login_lockout_seconds": 60})
+            user, _tok, _csrf = a.login("JDoe", "Passw0rd!", "127.0.0.1", "t")
+            self.assertEqual((user["username"], user["source"], user["role"]), ("jdoe", "ldap", "Administrator"))
+            self.assertEqual(user["external_dn"], "CN=John Doe,OU=People,DC=lab,DC=local")
+            # local accounts never ask the directory
+            self.assertEqual(a.login("admin", "Local-Passw0rd!", "127.0.0.1", "t")[0]["source"], "local")
+            from lsxmc.api.httpd import HTTPError
+            with self.assertRaises(HTTPError):
+                a.login("jdoe", "wrong", "127.0.0.1", "t")
+            db.execute("UPDATE users SET enabled=0 WHERE username='jdoe'")      # disabled in the console
+            with self.assertRaises(HTTPError):
+                a.login("jdoe", "Passw0rd!", "127.0.0.1", "t")
+            db.execute("UPDATE users SET enabled=1 WHERE username='jdoe'")
+            db.set_meta(d.META_KEY, json.dumps({**self.cfg(), "enabled": False}))
+            with self.assertRaises(HTTPError):                                   # directory off: no login
+                a.login("jdoe", "Passw0rd!", "127.0.0.1", "t")
+        finally:
+            db._conn.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_schema_upgrade(self):
+        import sqlite3
+        tmp = tempfile.mkdtemp()
+        p = Path(tmp) / "old.db"
+        try:
+            c = sqlite3.connect(str(p))
+            c.executescript(dbmod.SCHEMA)
+            c.execute("INSERT INTO roles VALUES('Administrator','',?,1)", ('["security.manage"]',))
+            c.execute("INSERT INTO users(username,password_hash,role,created,password_changed) VALUES('a','x','Administrator',1,1)")
+            c.commit()
+            c.close()
+            db = dbmod.Database(p)
+            self.assertEqual(db.one("SELECT source FROM users WHERE username='a'")["source"], "local")
+            self.assertEqual(db.get_meta("schema_version"), str(dbmod.SCHEMA_VERSION))
+            db._conn.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class MigrateTest(unittest.TestCase):
+    def test_plan_check(self):
+        from lsxmc.inventory import migrate as m
+        vm = {"name": "web", "snapshots": [], "hostdevs": [], "hardware": {"disks": [{"path": "/x.qcow2"}]}}
+        self.assertIsNone(m.plan_check(vm, [{"name": "db"}]))
+        self.assertIn("already has", m.plan_check(vm, [{"name": "web"}]))
+        self.assertIn("snapshot", m.plan_check({**vm, "snapshots": [{"name": "s"}]}, []))
+        self.assertIn("PCI", m.plan_check({**vm, "hostdevs": [{"address": "0000:01:00.0"}]}, []))
+        self.assertIn("no virtual disk", m.plan_check({**vm, "hardware": {"disks": [{"path": None}]}}, []))
+
+    def test_permission(self):
+        self.assertIn("vm.migrate", dbmod.PERMISSIONS)
+        self.assertIn("vm.migrate", dbmod.BUILTIN_ROLES["Administrator"][1])
+        self.assertNotIn("vm.migrate", dbmod.BUILTIN_ROLES["Operator"][1])
+
+
 class ApplianceTest(unittest.TestCase):
     def test_no_hypervisor_programs(self):
         for p in proc.ALLOWED:

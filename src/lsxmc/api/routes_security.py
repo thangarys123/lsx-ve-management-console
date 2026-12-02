@@ -8,6 +8,7 @@ import time
 
 from .. import PRODUCT, __build__, __version__
 from ..common import db as dbm, security, validate as v
+from . import directory
 from .auth import COOKIE, user_public
 from .context import Ctx, handler
 from .httpd import HTTPError, Request, Response, WebSocket, json_response
@@ -50,6 +51,9 @@ def register(ctx: Ctx, secure_cookie: bool) -> None:
     @handler
     async def change_password(req: Request) -> Response:
         b = req.json()
+        if req.user.get("source") == "ldap":
+            raise HTTPError(409, "Your password is managed in the directory (LDAP / Active Directory); change it there",
+                            "directory_account")
         cur = b.get("current_password", "")
         new = v.password(v.require(b, "new_password"), "new_password")
         if not isinstance(cur, str) or not security.verify_password(cur, req.user["password_hash"]):
@@ -77,8 +81,9 @@ def register(ctx: Ctx, secure_cookie: bool) -> None:
         return name
 
     def _admins_left(excluding: int) -> int:
-        rows = db.all("SELECT u.id, r.permissions FROM users u JOIN roles r ON r.name=u.role WHERE u.enabled=1 AND u.id<>?",
-                      (excluding,))
+        # only local accounts count: they still log in when the directory is down
+        rows = db.all("SELECT u.id, r.permissions FROM users u JOIN roles r ON r.name=u.role WHERE u.enabled=1 AND u.id<>?"
+                      " AND u.source='local'", (excluding,))
         return sum(1 for x in rows if "security.manage" in json.loads(x["permissions"]))
 
     @handler
@@ -109,6 +114,9 @@ def register(ctx: Ctx, secure_cookie: bool) -> None:
         if not u:
             raise HTTPError(404, "No such user")
         b = req.json()
+        if u["source"] == "ldap" and ("password" in b or "role" in b):
+            raise HTTPError(409, "The password and role of a directory user come from the directory (role: Administration"
+                                 " > Directory, role mappings)", "directory_account")
         sets, vals = [], []
         if "full_name" in b:
             sets.append("full_name=?")
@@ -214,6 +222,45 @@ def register(ctx: Ctx, secure_cookie: bool) -> None:
         auth.invalidate_roles()
         ctx.audit(req, "security.role.delete", name)
         return json_response({"ok": True})
+
+    # -- directory (LDAP / Active Directory) ----------------------------------------
+    @handler
+    async def directory_get(req: Request) -> Response:
+        return json_response(directory.public(directory.load(db)))
+
+    def _check_roles(cfg: dict) -> None:
+        for m in cfg["role_mappings"]:
+            if not db.one("SELECT name FROM roles WHERE name=?", (m["role"],)):
+                raise v.ValidationError("role_mappings", f"unknown role {m['role']}")
+
+    @handler
+    async def directory_put(req: Request) -> Response:
+        cfg = directory.validate(req.json(), directory.load(db))
+        _check_roles(cfg)
+        db.set_meta(directory.META_KEY, json.dumps(cfg))
+        if not cfg["enabled"]:      # directory accounts cannot log in any more: end their sessions as well
+            db.execute("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE source='ldap')")
+        ctx.audit(req, "security.directory.update", ",".join(cfg["servers"]), enabled=cfg["enabled"],
+                  mappings=len(cfg["role_mappings"]))
+        ctx.bus.event("info", "auth", f"Directory logins {'enabled' if cfg['enabled'] else 'disabled'}"
+                      + (f" ({', '.join(cfg['servers'])})" if cfg["servers"] else ""), "", "", req.username)
+        return json_response(directory.public(cfg))
+
+    @handler
+    async def directory_test(req: Request) -> Response:
+        b = req.json()
+        cfg = directory.validate({**(b.get("settings") or {}), "enabled": False}, directory.load(db))
+        user = v.string(b.get("username", "") or "", "username", 0, 64).strip().lower()
+        pw = b.get("password", "") if isinstance(b.get("password", ""), str) else ""
+        if not cfg["servers"]:
+            raise v.ValidationError("servers", "at least one server is required")
+        res = await ctx.run(directory.test, cfg, user, pw)
+        ctx.audit(req, "security.directory.test", user or ",".join(cfg["servers"]), "success" if res["ok"] else "failure")
+        return json_response(res)
+
+    r.add("GET", "/api/v1/security/directory", directory_get, "security.manage")
+    r.add("PUT", "/api/v1/security/directory", directory_put, "security.manage", max_body=128 * 1024)
+    r.add("POST", "/api/v1/security/directory/test", directory_test, "security.manage", max_body=128 * 1024)
 
     r.add("GET", "/api/v1/users", users, "security.manage")
     r.add("POST", "/api/v1/users", user_create, "security.manage")

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -104,13 +104,14 @@ PERMISSIONS = {
     "inventory.manage": "Add, move, connect, disconnect and remove hosts; create and remove datacenters",
     "vm.power": "Power operations on virtual machines and containers",
     "vm.snapshot": "Create, revert and delete VM snapshots",
+    "vm.migrate": "Move virtual machines to another host",
     "hosts.maintenance": "Put hosts into and out of maintenance mode",
     "hosts.update": "Check for and install updates on hosts",
     "hosts.power": "Restart or shut down hosts",
     "host.view": "View the console appliance (summary, configuration, update state)",
     "host.config": "Configure the console appliance (name, DNS, NTP, time, services, SSH, firewall, certificate, updates)",
     "host.power": "Restart or shut down the console appliance",
-    "security.manage": "Manage users and roles of the console",
+    "security.manage": "Manage users, roles and the directory (LDAP / Active Directory) of the console",
     "logs.view": "View system logs, events and the audit log",
 }
 
@@ -142,7 +143,16 @@ class Database:
                     "INSERT INTO roles(name, description, permissions, builtin) VALUES(?,?,?,1) "
                     "ON CONFLICT(name) DO UPDATE SET permissions=excluded.permissions, description=excluded.description",
                     (name, desc, json.dumps(perms)))
+            # schema 2 (LSX-MC 1.1.0): directory accounts. source = local | ldap; a directory account has no
+            # usable password hash, external_dn is its entry in the directory.
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "source" not in cols:
+                self._conn.execute("ALTER TABLE users ADD COLUMN source TEXT NOT NULL DEFAULT 'local'")
+            if "external_dn" not in cols:
+                self._conn.execute("ALTER TABLE users ADD COLUMN external_dn TEXT NOT NULL DEFAULT ''")
             self._conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
+            self._conn.execute("UPDATE meta SET value=? WHERE key='schema_version' AND CAST(value AS INTEGER) < ?",
+                               (str(SCHEMA_VERSION), SCHEMA_VERSION))
 
     # -- generic helpers -------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:

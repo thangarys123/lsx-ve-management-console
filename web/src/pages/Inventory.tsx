@@ -381,7 +381,11 @@ export function ConsoleView() {
         {tab === "vms" && <VmTable query="" />}
         {tab === "datastores" && <DatastoreTable query="" />}
         {tab === "networks" && <NetworkTable query="" />}
-        {tab === "updates" && <UpdateTab />}
+        {tab === "updates" && <>
+          <UpdateTab />
+          <h3 className="sec-h">Updates of the hosts</h3>
+          <HostsUpdates />
+        </>}
         {newDc && <DatacenterDialog onClose={() => setNewDc(false)} />}
         {addHost && <AddHostWizard onClose={() => setAddHost(false)} />}
       </>}
@@ -486,6 +490,52 @@ function AddHostWizard({ dcId, onClose }: { dcId?: number; onClose: () => void }
   );
 }
 
+/* ------------------------------------------------------------------ updates of all hosts (console and datacenter) */
+function updateText(u: any): { text: string; tone: string } {
+  if (u.status !== "connected") return { text: "Host not connected", tone: "shutoff" };
+  if (u.enabled === false) return { text: "Updates switched off on the host", tone: "shutoff" };
+  if (u.error) return { text: `Check failed: ${u.error}`, tone: "error" };
+  if (u.available) {
+    const parts = [u.lsxve_available && u.latest ? `LSX-VE ${u.latest.version}` : "", u.rpm_updates?.count ? `${u.rpm_updates.count} Rocky Linux package(s)` : ""].filter(Boolean);
+    return { text: `Available: ${parts.join(", ") || "updates"}`, tone: "warning" };
+  }
+  if (u.reboot_pending) return { text: "Up to date, restart required", tone: "warning" };
+  return { text: u.checked ? "Up to date" : "Not checked yet", tone: u.checked ? "ok" : "shutoff" };
+}
+
+function HostsUpdates({ dc }: { dc?: number }) {
+  const { can } = useSession();
+  const nav = useNavigate();
+  const { version } = useInv();
+  const { run, busy } = useAction();
+  const { data, error, reload } = useAsync<any[]>(() => api.get("/api/v1/inventory/updates"), [version]);
+  const [rows, setRows] = useState<any[] | null>(null);
+  useEffect(() => { if (data) setRows(data); }, [data]);
+  if (error) return <ErrorBox error={error} onRetry={reload} />;
+  if (!rows) return <Loading />;
+  const list = rows.filter((r) => dc === undefined || r.datacenter_id === dc);
+  const avail = list.filter((r) => r.status === "connected" && r.available).length;
+  const checkAll = () => run(() => api.post<any[]>("/api/v1/inventory/updates/check", dc ? { datacenter_id: dc } : {}), "Update check finished on the hosts")
+    .then((r) => { if (r) setRows(r); });
+  return (
+    <div className="stack">
+      <div className="toolbar">
+        <Btn icon="refresh" kind="primary" disabled={busy || !can("hosts.update") || !list.some((r) => r.status === "connected")} onClick={checkAll}>
+          {busy ? "Checking the hosts..." : "Check all hosts for updates"}</Btn>
+        <span className="small muted">{list.length} host(s){avail ? `, ${avail} with updates available` : ""}. Install an update on the host's Updates tab.</span>
+      </div>
+      <DataTable rows={list} rowKey={(r: any) => String(r.id)} onOpen={(r: any) => nav(`/host/${r.id}?tab=updates`)} empty="No hosts in the inventory" cols={[
+        { key: "n", label: "Host", sort: (r: any) => r.name, render: (r: any) => <a className="lnk" onClick={() => nav(`/host/${r.id}?tab=updates`)}><Icon name="host" size={13} /> {r.name}</a> },
+        ...(dc === undefined ? [{ key: "dc", label: "Datacenter", render: (r: any) => r.datacenter }] : []),
+        { key: "v", label: "Installed", render: (r: any) => r.version ? `LSX-VE ${r.version} (${r.build})` : "—" },
+        { key: "s", label: "Update status", render: (r: any) => { const t = updateText(r); return <span className={cls("status", t.tone)}>{t.text}</span>; } },
+        { key: "c", label: "Last checked", render: (r: any) => r.checked ? ago(r.checked) : "—" },
+        { key: "m", label: "Maintenance", render: (r: any) => r.maintenance ? <span className="badge amber">Maintenance mode</span> : "" },
+      ]} />
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ datacenter */
 export function DatacenterView() {
   const { id } = useParams();
@@ -508,8 +558,9 @@ export function DatacenterView() {
   ]} />;
   return (
     <ObjectPage icon={<Icon name="datacenter" size={22} />} title={dc.name} actions={actions}
-      tabs={[["summary", "Summary"], ["monitor", "Monitor"], ["hosts", "Hosts"], ["vms", "VMs"], ["datastores", "Datastores"], ["networks", "Networks"]]}>
+      tabs={[["summary", "Summary"], ["monitor", "Monitor"], ["hosts", "Hosts"], ["vms", "VMs"], ["datastores", "Datastores"], ["networks", "Networks"], ["updates", "Updates"]]}>
       {(tab) => <>
+        {tab === "updates" && <HostsUpdates dc={dcId} />}
         {tab === "summary" && <div className="sum-top">
           <span className="sum-icon"><Icon name="datacenter" size={56} /></span>
           <KV rows={[["Hosts", tot.data?.hosts ?? "—"], ["Virtual machines", tot.data?.vms ?? "—"], ["Templates", tot.data?.templates ?? "—"],
@@ -605,7 +656,7 @@ export function HostView() {
         {tab === "updates" && <HostUpdates h={h} reload={reload} />}
         {dlg === "maint" && <Confirm title="Enter maintenance mode" confirmLabel="Enter maintenance mode" onClose={() => setDlg("")}
           message={<><p>No virtual machine or container can be powered on on <b>{h.name}</b> while it is in maintenance mode.</p>
-            <p className="small muted">Running VMs and containers keep running: shut them down first (there is no migration between hosts yet).</p></>}
+            <p className="small muted">Running VMs and containers keep running: shut them down first, or move VMs to another host (VM &gt; Actions &gt; Migrate).</p></>}
           onConfirm={() => pass("put", "/api/v1/host/maintenance", { enabled: true, shutdown_vms: false }, "Enter maintenance mode requested").then(() => setDlg(""))} />}
         {dlg === "remove" && <Confirm title="Remove host" danger confirmLabel="Remove" onClose={() => setDlg("")}
           message={<><p>Remove <b>{h.name}</b> from the inventory?</p><p className="small muted">The host revokes the console's token. Its virtual machines keep running; add the host again to manage it.</p></>}
@@ -741,6 +792,7 @@ export function VmView() {
   const base = `/api/v1/hosts/${hid}/api/v1/vms/${uuid}`;
   const { data: vm, error, reload } = useAsync<any>(() => api.get(base), [base, version]);
   const [snap, setSnap] = useState(false);
+  const [migrate, setMigrate] = useState(false);
   const [ask, setAsk] = useState<string | null>(null);
   const host = tree?.datacenters.flatMap((d) => d.hosts).find((h) => h.id === Number(hid));
   if (error) return <div className="page"><ErrorBox error={error} onRetry={reload} /></div>;
@@ -758,6 +810,7 @@ export function VmView() {
       ...POWER.map((p) => ({ label: p.label, icon: p.icon, disabled: !can("vm.power") || !p.when(vm.state), onClick: () => (p.key === "poweroff" || p.key === "reset" || p.key === "shutdown" || p.key === "reboot") ? setAsk(p.key) : power(p.key) })),
       "sep" as const,
       { label: "Take snapshot...", icon: "snapshot", disabled: !can("vm.snapshot"), onClick: () => setSnap(true) },
+      { label: "Migrate...", icon: "host", disabled: !can("vm.migrate") || (tree?.datacenters.flatMap((d) => d.hosts).length ?? 0) < 2, onClick: () => setMigrate(true) },
       "sep" as const,
       { label: "Open in the host client", icon: "globe", disabled: !hostUrl, onClick: () => window.open(`${hostUrl}vms/${vm.uuid}`, "_blank", "noopener") },
     ]} />
@@ -811,6 +864,7 @@ export function VmView() {
           { key: "n", label: "Network", render: (n: any) => n.network ?? n.bridge ?? "—" }, { key: "m", label: "MAC address", render: (n: any) => <span className="mono">{n.mac}</span> },
           { key: "a", label: "Adapter", render: (n: any) => n.model }, { key: "l", label: "Connected", render: (n: any) => n.link === "down" ? "No" : "Yes" }]} />}
         {snap && <SnapshotDialog base={base} onClose={() => { setSnap(false); reload(); }} />}
+        {migrate && <MigrateDialog vm={vm} hostId={Number(hid)} onClose={() => setMigrate(false)} />}
         {ask && <Confirm title={POWER.find((p) => p.key === ask)?.label ?? ask} danger={ask === "poweroff" || ask === "reset"} confirmLabel={POWER.find((p) => p.key === ask)?.label}
           message={`${POWER.find((p) => p.key === ask)?.label} ${vm.name}?`} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); power(ask); }} />}
       </>}
@@ -833,6 +887,76 @@ function Snapshots({ base, vm, reload }: { base: string; vm: any; reload: () => 
       message={ask.op === "revert" ? `Revert ${vm.name} to ${ask.name}? The current state is lost unless it has a snapshot.` : `Delete snapshot ${ask.name}?`}
       onClose={() => setAsk(null)} onConfirm={() => { const a = ask; setAsk(null); run(() => a.op === "revert" ? api.post(`${base}/snapshots/${enc(a.name)}/revert`) : api.del(`${base}/snapshots/${enc(a.name)}`), a.op === "revert" ? "Reverted" : "Snapshot deleted").then(reload); }} />}
   </>;
+}
+
+/* Migrate (vCenter: Migrate > Change both compute resource and storage, VM powered off). The console exports the VM
+   to an OVA on the source host, streams it to the target host and imports it there; then deletes the source VM. */
+function MigrateDialog({ vm, hostId, onClose }: { vm: any; hostId: number; onClose: () => void }) {
+  const { tree } = useInv();
+  const { run, busy } = useAction();
+  const hosts = (tree?.datacenters ?? []).flatMap((d) => d.hosts.map((h) => ({ ...h, dc: d.name }))).filter((h) => h.id !== hostId);
+  const usable = hosts.filter((h) => h.status === "connected" && !h.maintenance);
+  const [target, setTarget] = useState<number>(usable[0]?.id ?? 0);
+  const ds = useAsync<any[]>(() => target ? api.get(`/api/v1/inventory/datastores?host=${target}`) : Promise.resolve([]), [target]);
+  const nets = useAsync<any[]>(() => target ? api.get(`/api/v1/inventory/networks?host=${target}`) : Promise.resolve([]), [target]);
+  const [datastore, setDatastore] = useState("");
+  const [network, setNetwork] = useState("");
+  const [shutdown, setShutdown] = useState(vm.state === "running");
+  const [powerOn, setPowerOn] = useState(vm.state === "running");
+  const [keep, setKeep] = useState(false);
+  const hw = vm.hardware ?? {};
+  const need = (hw.disks ?? []).reduce((n: number, d: any) => n + (d.allocation ?? d.capacity ?? 0), 0);
+  const srcNet = (hw.nics ?? [])[0]?.network;
+  const dsList = (ds.data ?? []).filter((d) => d.active !== false);
+  useEffect(() => {
+    if (!dsList.length) { setDatastore(""); return; }
+    if (!dsList.some((d) => d.name === datastore)) setDatastore([...dsList].sort((a, b) => (b.available ?? 0) - (a.available ?? 0))[0].name);
+  }, [ds.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const n = nets.data ?? [];
+    if (!n.some((x) => x.name === network)) setNetwork(n.find((x) => x.name === srcNet)?.name ?? n[0]?.name ?? "");
+  }, [nets.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const snaps = (vm.snapshots ?? []).length;
+  const devs = (vm.hostdevs ?? []).length;
+  const offOk = vm.state === "shutoff" || (vm.state === "running" && shutdown);
+  const chosen = dsList.find((d) => d.name === datastore);
+  const blocker = snaps ? `Delete the ${snaps} snapshot(s) of ${vm.name} first: snapshots cannot be moved.`
+    : devs ? `${vm.name} uses PCI/USB devices of its host: remove them first.`
+    : !usable.length ? "No other connected host (out of maintenance mode) is in the inventory."
+    : !offOk ? `${vm.name} is ${vm.state}: power it off first.` : "";
+  const go = () => run(() => api.post(`/api/v1/hosts/${hostId}/vms/${vm.uuid}/migrate`, { target_host_id: target, target_datastore: datastore, network, shutdown, power_on: powerOn, keep_source: keep }),
+    `Migration of ${vm.name} started (Recent tasks)`).then((r) => r && onClose());
+  return (
+    <Modal title={`Migrate ${vm.name}`} icon="host" size="mid" onClose={onClose}
+      footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || !!blocker || !target || !datastore || !network} onClick={go}>Migrate</Btn></>}>
+      <div className="form">
+        <div className="small muted">The virtual machine is moved while it is powered off: the source host exports it, the console copies it to the
+          target host, which imports it onto the chosen datastore. This takes a while for large disks; the task shows the progress.</div>
+        {blocker && <div className="alert warn"><Icon name="warn" /><div className="grow">{blocker}</div></div>}
+        <Field label="Target host">
+          <select value={target} onChange={(e) => setTarget(Number(e.target.value))}>
+            {hosts.map((h) => <option key={h.id} value={h.id} disabled={h.status !== "connected" || h.maintenance}>
+              {h.name} ({h.dc}){h.status !== "connected" ? " — not connected" : h.maintenance ? " — maintenance mode" : ""}</option>)}
+          </select>
+        </Field>
+        <Field label="Datastore" help={chosen ? `${bytes(chosen.available ?? 0)} free; the VM's disks use about ${bytes(need)}.` : undefined}
+          error={chosen && (chosen.available ?? 0) < need ? "Not enough free space on this datastore" : null}>
+          <select value={datastore} onChange={(e) => setDatastore(e.target.value)}>
+            {dsList.map((d) => <option key={d.name} value={d.name}>{d.name} ({d.type}, {bytes(d.available ?? 0)} free)</option>)}
+          </select>
+        </Field>
+        <Field label="Network" help={(hw.nics ?? []).length > 1 ? `All ${hw.nics.length} network adapters connect to this network.` : undefined}>
+          <select value={network} onChange={(e) => setNetwork(e.target.value)}>
+            {(nets.data ?? []).map((n) => <option key={n.name} value={n.name}>{n.name}{n.vlan ? ` (VLAN ${n.vlan})` : ""}</option>)}
+          </select>
+        </Field>
+        {vm.state === "running" && <label className="check"><input type="checkbox" checked={shutdown} onChange={(e) => setShutdown(e.target.checked)} /> Shut down the guest OS first</label>}
+        <label className="check"><input type="checkbox" checked={powerOn} onChange={(e) => setPowerOn(e.target.checked)} /> Power on the VM on the target host</label>
+        <label className="check"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Keep the original VM on {vm.host?.hostname ?? "the source host"} (powered off)</label>
+        <div className="small muted">The moved VM gets a new UUID and new MAC addresses. Snapshots, PCI devices and the CD/DVD media stay behind.</div>
+      </div>
+    </Modal>
+  );
 }
 
 function SnapshotDialog({ base, onClose }: { base: string; onClose: () => void }) {

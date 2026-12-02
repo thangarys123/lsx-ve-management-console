@@ -235,12 +235,72 @@ def register(ctx: Ctx) -> None:
             if len(req.body or b"") > MAX_PASS_BODY:
                 raise HTTPError(413, "request too large", "too_large")
             body = req.json()
-        res = await call(lambda: inv.client(h, 60).call(req.method, full, body))
+        res = await call(lambda: inv.client(h, 120 if act == "host.update.check" else 60).call(req.method, full, body))
+        if act == "host.update.check" and isinstance(res, dict):
+            inv.set_update(hid, res)            # the Updates tab shows the new result right away
         if act:
             ctx.audit(req, act, f"{h['name'] or h['address']}:{path}")
             ctx.run_soon(inv.poll, hid)
         return json_response(res if res is not None else {"ok": True})
 
+    # -- updates of all hosts ---------------------------------------------------------------------------
+    @handler
+    async def updates(req: Request) -> Response:
+        return json_response(await call(inv.updates))
+
+    @handler
+    async def updates_check(req: Request) -> Response:
+        b = req.json() if req.body else {}
+        dc = b.get("datacenter_id")
+        rows = await call(inv.check_updates, v.integer(dc, "datacenter_id", 1, 10 ** 9) if dc else None)
+        ctx.audit(req, "host.update.check", "all hosts", hosts=len(rows))
+        return json_response(rows)
+
+    # -- migration ---------------------------------------------------------------------------------------
+    @handler
+    async def vm_migrate(req: Request) -> Response:
+        from ..inventory import migrate as mig
+        hid = hid_of(req)
+        uuid = v.string(req.params["uuid"], "uuid", 36, 36, re.compile(r"^[0-9a-fA-F-]{36}$"))
+        b = req.json()
+        dst_id = v.integer(v.require(b, "target_host_id"), "target_host_id", 1, 10 ** 9)
+        if dst_id == hid:
+            raise v.ValidationError("target_host_id", "choose another host")
+        ds = v.string(v.require(b, "target_datastore"), "target_datastore", 1, 64)
+        net = v.string(v.require(b, "network"), "network", 1, 64)
+        shutdown = v.boolean(b.get("shutdown", False), "shutdown")
+        power_on = v.boolean(b.get("power_on", False), "power_on")
+        keep = v.boolean(b.get("keep_source", False), "keep_source")
+        src, dst = await call(inv.host, hid), await call(inv.host, dst_id)
+        for h in (src, dst):
+            if inv.host_view(h["id"])["status"] != "connected":
+                raise HTTPError(409, f"host {h['name'] or h['address']} is not connected", "host_not_connected")
+        name = next((x["name"] for x in inv.vms(hid) if x.get("uuid") == uuid), uuid)
+        sname, dname = src["name"] or src["address"], dst["name"] or dst["address"]
+
+        def work(t):
+            sc, dc_ = inv.client(src, 120), inv.client(dst, 120)
+            sc.label, dc_.label = sname, dname
+            try:
+                res = mig.migrate(sc, dc_, uuid, ds, net, t.progress, shutdown, power_on, keep)
+            except mig.MigrationError as e:
+                raise RuntimeError(str(e))
+            except HostError as e:
+                raise RuntimeError(e.message)
+            finally:
+                ctx.run_soon(inv.poll, hid)
+                ctx.run_soon(inv.poll, dst_id)
+            ctx.bus.event("info", "vm", f"{name} moved from {sname} to {dname}", f"vm:{res.get('uuid') or uuid}", name,
+                          req.username)
+            return {**res, "host_id": dst_id}
+
+        ctx.audit(req, "vm.migrate", f"{sname}:{name}", target_host=dname, datastore=ds, network=net, keep_source=keep)
+        return json_response(ctx.tasks.submit("vm.migrate", f"Migrate {name} to {dname}", work, req.username,
+                                              f"vm:{uuid}", name, "vm"), 202)
+
+    r.add("GET", "/api/v1/inventory/updates", updates, "inventory.view")
+    r.add("POST", "/api/v1/inventory/updates/check", updates_check, "hosts.update")
+    r.add("POST", "/api/v1/hosts/{hid}/vms/{uuid}/migrate", vm_migrate, "vm.migrate")
     r.add("GET", "/api/v1/inventory/tree", tree, "inventory.view")
     r.add("GET", "/api/v1/inventory/summary", summary, "inventory.view")
     r.add("GET", "/api/v1/datacenters", dc_list, "inventory.view")

@@ -574,3 +574,7 @@ code.fingerprint { font-size: 11px; overflow-wrap: anywhere; word-break: break-a
 .bottom-tabs .bt { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--text-2); font: inherit; font-weight: 600; padding: 4px 10px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
 .bottom-tabs .bt.active { color: var(--text); border-bottom-color: var(--accent); }
 @media (max-width: 960px) { .inv-item .label, .inv-tabs { display: none; } .capbars { width: 100%; } }
+/* Administration > Directory: test result */
+.dir-test { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.dir-step { display: grid; grid-template-columns: 16px 120px 1fr; gap: 8px; align-items: baseline; }
+.dir-step .small { overflow-wrap: anywhere; }

@@ -6,7 +6,7 @@ import { Icon } from "../icons";
 import { useSession } from "../session";
 import { useLive } from "../live";
 import type { Task } from "../live";
-import { AlarmsTab, LockdownPanels, LoggingTab, SupportTab } from "./HostAdmin";
+import { AlarmsTab, DirectoryTab, LockdownPanels, LoggingTab, SupportTab } from "./HostAdmin";
 import { Btn, Confirm, DataTable, ErrorBox, Field, Loading, Modal, Panel, Tabs, useAction, useAsync } from "../ui";
 import { ago, bytes, cls, ts } from "../util";
 import type { UpdateStatus } from "../App";
@@ -16,7 +16,7 @@ export function HostManage() {
   const tab = params.get("tab") ?? "system";
   const { can } = useSession();
   const tabs: [string, string][] = [["system", "System"], ["alarms", "Alarms"], ["logging", "Syslog, SNMP & power"], ["services", "Services"], ["security", "Security & SSH"], ["firewall", "Firewall"], ["certificate", "Certificate"], ["update", "Update"], ["support", "Support"]];
-  if (can("security.manage")) tabs.push(["users", "Users"], ["roles", "Roles"]);
+  if (can("security.manage")) tabs.push(["users", "Users"], ["roles", "Roles"], ["directory", "Directory"]);
   return (
     <div className="page">
       <div className="page-head"><h1><Icon name="manage" size={20} /> Administration</h1></div>
@@ -32,6 +32,7 @@ export function HostManage() {
       {tab === "update" && <UpdateTab />}
       {tab === "users" && <Users />}
       {tab === "roles" && <Roles />}
+      {tab === "directory" && <DirectoryTab />}
     </div>
   );
 }
@@ -694,9 +695,10 @@ function Users() {
           cols={[
             { key: "username", label: "User name", sort: (r: any) => r.username, render: (r: any) => <b>{r.username}</b> },
             { key: "full_name", label: "Description" },
+            { key: "source", label: "Source", render: (r: any) => r.source === "ldap" ? <span title={r.external_dn}>Directory</span> : "Local" },
             { key: "role", label: "Role", render: (r: any) => <span className="badge blue">{r.role}</span> },
             { key: "enabled", label: "Status", render: (r: any) => <span className={`status ${r.enabled ? "ok" : "shutoff"}`}>{r.enabled ? "Enabled" : "Disabled"}</span> },
-            { key: "must_change_password", label: "Password", render: (r: any) => r.must_change_password ? <span className="badge amber">change required</span> : "OK" },
+            { key: "must_change_password", label: "Password", render: (r: any) => r.source === "ldap" ? <span className="muted">in the directory</span> : r.must_change_password ? <span className="badge amber">change required</span> : "OK" },
             { key: "last_login", label: "Last login", render: (r: any) => ago(r.last_login) },
           ]} />
       </Panel>
@@ -709,6 +711,7 @@ function Users() {
 
 function UserDialog({ user, roles, onClose, onSaved }: { user: any; roles: any[]; onClose: () => void; onSaved: () => void }) {
   const isNew = !user.id;
+  const dir = user.source === "ldap";
   const [username, setUsername] = useState(user.username ?? "");
   const [full, setFull] = useState(user.full_name ?? "");
   const [role, setRole] = useState(user.role ?? "ReadOnly");
@@ -718,6 +721,7 @@ function UserDialog({ user, roles, onClose, onSaved }: { user: any; roles: any[]
   const { run, busy } = useAction();
   const save = async () => {
     const body: any = isNew ? { username, full_name: full, role, password: pw, must_change_password: mustChange }
+      : dir ? { full_name: full, enabled }
       : { full_name: full, role, enabled, ...(pw ? { password: pw, must_change_password: mustChange } : {}) };
     const r = await run(() => (isNew ? api.post("/api/v1/users", body) : api.patch(`/api/v1/users/${user.id}`, body)), isNew ? "User created" : "User updated");
     if (r) { onSaved(); onClose(); }
@@ -728,13 +732,15 @@ function UserDialog({ user, roles, onClose, onSaved }: { user: any; roles: any[]
       <div className="form">
         <Field label="User name" help="Lowercase letters, digits, '.', '_' or '-'"><input type="text" value={username} disabled={!isNew} onChange={(e) => setUsername(e.target.value)} /></Field>
         <Field label="Description"><input type="text" value={full} onChange={(e) => setFull(e.target.value)} /></Field>
-        <Field label="Role">
+        {dir && <div className="small muted">A directory user ({user.external_dn}). The password and the role ({user.role}) come from the directory:
+          the role is set by the role mappings (Directory tab) at every login. Disabling the account here blocks the login in this console.</div>}
+        {!dir && <Field label="Role">
           <select value={role} onChange={(e) => setRole(e.target.value)}>{roles.map((r) => <option key={r.name} value={r.name}>{r.name} — {r.description}</option>)}</select>
-        </Field>
-        <Field label={isNew ? "Password" : "Reset password (optional)"} help="At least 8 characters with 3 of: lowercase, uppercase, digit, symbol.">
+        </Field>}
+        {!dir && <Field label={isNew ? "Password" : "Reset password (optional)"} help="At least 8 characters with 3 of: lowercase, uppercase, digit, symbol.">
           <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
-        </Field>
-        {(isNew || pw) && <label className="check"><input type="checkbox" checked={mustChange} onChange={(e) => setMustChange(e.target.checked)} /> Require password change at next login</label>}
+        </Field>}
+        {!dir && (isNew || pw) && <label className="check"><input type="checkbox" checked={mustChange} onChange={(e) => setMustChange(e.target.checked)} /> Require password change at next login</label>}
         {!isNew && <label className="check"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Account enabled</label>}
       </div>
     </Modal>

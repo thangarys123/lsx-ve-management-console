@@ -333,7 +333,8 @@ export function LockdownPanels() {
         </div>}
       </Panel>
       <Panel title="Directory services" icon="users">
-        <div className="small muted">Active Directory / LDAP authentication is not implemented in this release. Users are local LSX-MC accounts (Manage &gt; Users).</div>
+        <div className="small muted">Users of Active Directory or another LDAP directory can log in with their directory account when
+          directory logins are set up (Administration &gt; Directory). Local accounts (Administration &gt; Users) always keep working.</div>
       </Panel>
       {mode && <Confirm title={`Lockdown mode: ${LBL[mode]}`} danger={mode === "strict"} confirmLabel={`Set ${LBL[mode]}`}
         typed={mode === "strict" ? "strict" : undefined}
@@ -342,6 +343,130 @@ export function LockdownPanels() {
           "SSH, local login terminals and the console customization menu will be disabled. Recovery is only possible from this web interface."}
         onConfirm={() => run(() => api.put("/api/v1/host/lockdown", { mode }), `Lockdown mode set to ${LBL[mode]}`).then(lk.reload)}
         onClose={() => setMode(null)} />}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ Administration > Directory (vCenter: identity sources) */
+interface Dir {
+  enabled: boolean; type: "ad" | "openldap" | "custom"; servers: string[]; starttls: boolean; verify_certificate: boolean; ca_certificate: string;
+  bind_dn: string; bind_password_set: boolean; user_base_dn: string; group_base_dn: string; user_filter: string; group_mode: "search" | "member_of";
+  group_filter: string; attr_full_name: string; role_mappings: { group: string; role: string }[]; timeout: number;
+  presets: Record<string, { user_filter: string; group_mode: string; group_filter: string; attr_full_name: string }>;
+}
+
+export function DirectoryTab() {
+  const { data, error, reload } = useAsync<Dir>(() => api.get("/api/v1/security/directory"));
+  const roles = useAsync<any>(() => api.get("/api/v1/roles"));
+  const { run, busy } = useAction();
+  const [d, setD] = useState<Dir | null>(null);
+  const [servers, setServers] = useState("");
+  const [pw, setPw] = useState("");
+  const [tUser, setTUser] = useState("");
+  const [tPw, setTPw] = useState("");
+  const [test, setTest] = useState<any>(null);
+  const [testing, setTesting] = useState(false);
+  useEffect(() => { if (data) { setD(data); setServers(data.servers.join("\n")); } }, [data]);
+  if (error) return <ErrorBox error={error} onRetry={reload} />;
+  if (!d) return <Loading />;
+  const set = (p: Partial<Dir>) => setD({ ...d, ...p });
+  const preset = (t: Dir["type"]) => set(t === "custom" ? { type: t } : { type: t, ...(d.presets[t] as any) });
+  const body = () => {
+    const { presets, bind_password_set, ...rest } = d;
+    return { ...rest, servers: servers.split(/[\s,]+/).filter(Boolean), ...(pw ? { bind_password: pw } : {}) };
+  };
+  const save = () => run(() => api.put<Dir>("/api/v1/security/directory", body()), d.enabled ? "Directory logins saved and enabled" : "Directory settings saved")
+    .then((r) => { if (r) { setD(r); setPw(""); } });
+  const runTest = async () => {
+    setTesting(true); setTest(null);
+    try { setTest(await api.post("/api/v1/security/directory/test", { settings: body(), username: tUser, password: tPw })); }
+    catch (e: any) { setTest({ ok: false, steps: [{ step: "Settings", ok: false, detail: e.message }] }); }
+    finally { setTesting(false); }
+  };
+  const roleNames: string[] = (roles.data?.roles ?? []).map((r: any) => r.name);
+  const ad = d.type === "ad";
+  return (
+    <div className="grid c2" style={{ marginTop: 10, alignItems: "start" }}>
+      <Panel title="Identity source" icon="users">
+        <div className="form">
+          <label className="check"><input type="checkbox" checked={d.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> <b>Allow directory users to log in</b></label>
+          <div className="small muted">A user without a local account logs in with the directory. The role comes from the user's groups (role mappings below) at every login.
+            Local accounts always log in locally, also when the directory cannot be reached.</div>
+          <Field label="Directory type">
+            <select value={d.type} onChange={(e) => preset(e.target.value as Dir["type"])}>
+              <option value="ad">Active Directory (LDAP)</option><option value="openldap">OpenLDAP / 389 Directory Server / FreeIPA</option><option value="custom">Other LDAP directory</option>
+            </select>
+          </Field>
+          <Field label="Servers" help="One URL per line, tried in order: ldaps://dc1.example.com or ldap://dc1.example.com:389">
+            <textarea rows={2} value={servers} spellCheck={false} onChange={(e) => setServers(e.target.value)} placeholder={ad ? "ldaps://dc1.example.com\nldaps://dc2.example.com" : "ldaps://ldap.example.com"} />
+          </Field>
+          <label className="check"><input type="checkbox" checked={d.starttls} onChange={(e) => set({ starttls: e.target.checked })} /> Use StartTLS on ldap:// servers</label>
+          <label className="check"><input type="checkbox" checked={d.verify_certificate} onChange={(e) => set({ verify_certificate: e.target.checked })} /> Verify the server certificate</label>
+          {!d.verify_certificate && <div className="alert warn"><Icon name="warn" /><div className="grow">Without verification the console cannot tell the directory from an impostor that collects passwords. Use it for a test only.</div></div>}
+          <Field label="CA certificate (optional)" help="PEM of the CA that issued the directory's certificate, if the system CAs do not cover it.">
+            <textarea rows={3} className="mono" spellCheck={false} value={d.ca_certificate} onChange={(e) => set({ ca_certificate: e.target.value })} placeholder="-----BEGIN CERTIFICATE-----" />
+          </Field>
+          <Field label="Service account (bind DN)" help="Reads users and groups. Leave empty for an anonymous bind.">
+            <input value={d.bind_dn} spellCheck={false} onChange={(e) => set({ bind_dn: e.target.value })} placeholder={ad ? "CN=svc-lsxmc,OU=Service Accounts,DC=example,DC=com" : "uid=lsxmc,ou=services,dc=example,dc=com"} />
+          </Field>
+          <Field label="Service account password" help={d.bind_password_set ? "A password is stored. Leave empty to keep it." : undefined}>
+            <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
+          </Field>
+          <Field label="Base DN for users"><input value={d.user_base_dn} spellCheck={false} onChange={(e) => set({ user_base_dn: e.target.value })} placeholder="DC=example,DC=com" /></Field>
+          <Field label="User filter" help="{username} is the name typed at login.">
+            <input className="mono" value={d.user_filter} spellCheck={false} onChange={(e) => set({ user_filter: e.target.value, type: "custom" })} />
+          </Field>
+          <Field label="Groups">
+            <select value={d.group_mode} onChange={(e) => set({ group_mode: e.target.value as Dir["group_mode"], type: "custom" })}>
+              <option value="search">Search the groups that contain the user{ad ? " (nested groups too)" : ""}</option>
+              <option value="member_of">Read the user's memberOf attribute (direct groups only)</option>
+            </select>
+          </Field>
+          {d.group_mode === "search" && <>
+            <Field label="Base DN for groups" help="Empty: the base DN for users."><input value={d.group_base_dn} spellCheck={false} onChange={(e) => set({ group_base_dn: e.target.value })} /></Field>
+            <Field label="Group filter" help="{dn} is the user's DN, {username} the login name.">
+              <input className="mono" value={d.group_filter} spellCheck={false} onChange={(e) => set({ group_filter: e.target.value, type: "custom" })} />
+            </Field>
+          </>}
+          <Field label="Full name attribute"><input value={d.attr_full_name} style={{ width: 200 }} onChange={(e) => set({ attr_full_name: e.target.value })} /></Field>
+        </div>
+      </Panel>
+      <div className="stack">
+        <Panel title="Role mappings" icon="key">
+          <div className="form">
+            <div className="small muted">The first group the user belongs to gives the role. A user in none of these groups cannot log in.</div>
+            {d.role_mappings.map((m, i) => (
+              <div key={i} className="btn-group" style={{ alignItems: "center" }}>
+                <input style={{ flex: 1, minWidth: 0 }} spellCheck={false} value={m.group} placeholder="CN=LSX Admins,OU=Groups,DC=example,DC=com"
+                  onChange={(e) => set({ role_mappings: d.role_mappings.map((x, j) => j === i ? { ...x, group: e.target.value } : x) })} />
+                <select value={m.role} style={{ width: 150 }} onChange={(e) => set({ role_mappings: d.role_mappings.map((x, j) => j === i ? { ...x, role: e.target.value } : x) })}>
+                  {roleNames.map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+                <Btn size="sm" title="Higher priority" disabled={i === 0} onClick={() => { const a = [...d.role_mappings]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; set({ role_mappings: a }); }}>Up</Btn>
+                <Btn icon="trash" title="Remove" onClick={() => set({ role_mappings: d.role_mappings.filter((_, j) => j !== i) })} />
+              </div>
+            ))}
+            <div><Btn icon="plus" size="sm" kind="outline" disabled={d.role_mappings.length >= 32} onClick={() => set({ role_mappings: [...d.role_mappings, { group: "", role: "ReadOnly" }] })}>Add mapping</Btn></div>
+          </div>
+        </Panel>
+        <Panel title="Test" icon="check">
+          <div className="form">
+            <div className="small muted">Tests the settings above (also before they are saved). With a user name it finds the user and shows the groups and the role; with a password it checks the password too.</div>
+            <div className="grid c2">
+              <Field label="User name"><input value={tUser} autoComplete="off" onChange={(e) => setTUser(e.target.value)} placeholder="jdoe" /></Field>
+              <Field label="Password (optional)"><input type="password" autoComplete="new-password" value={tPw} onChange={(e) => setTPw(e.target.value)} /></Field>
+            </div>
+            <div><Btn disabled={testing} onClick={runTest}>{testing ? "Testing..." : "Test"}</Btn></div>
+            {test && <div className="dir-test">
+              {test.steps.map((s: any, i: number) => <div key={i} className="dir-step"><Icon name={s.ok ? "check" : "error"} size={14} style={{ color: s.ok ? "var(--ok)" : "var(--err)" }} />
+                <b>{s.step}</b><span className="small">{s.detail}</span></div>)}
+              {test.user?.groups?.length > 0 && <details><summary className="small">{test.user.groups.length} group(s)</summary>
+                <ul className="small mono">{test.user.groups.map((g: string) => <li key={g}>{g}</li>)}</ul></details>}
+            </div>}
+          </div>
+        </Panel>
+        <div className="btn-group"><Btn kind="primary" disabled={busy} onClick={save}>Save</Btn><Btn onClick={() => { reload(); setPw(""); setTest(null); }}>Discard changes</Btn></div>
+      </div>
     </div>
   );
 }

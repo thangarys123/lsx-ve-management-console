@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import secrets
 import sys
+import threading
 import time
+import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -27,7 +30,8 @@ OSES = [("windows", "win2k16", "Microsoft Windows Server 2016"), ("linux", "rock
 WORDS = ["data-collector", "database", "evidence", "ad", "mailserver", "frigate", "gitlab", "grafana",
          "home-assistant", "kamarad", "node-hdd", "web-db", "router", "vcenter", "webhosting", "weby", "windows-ad",
          "customer1", "windows-node", "windows-wks", "backup", "proxy", "dns", "monitoring"]
-STATE = {"token": "", "console": None, "maintenance": False, "tasks": []}
+STATE = {"token": "", "console": None, "maintenance": False, "tasks": [], "checked": None, "history": []}
+FILES = {"datastore1": {}, "ds1-zeus": {}}      # datastore -> {file name: bytes} (OVAs of migrations)
 VMS = []
 for i in range(NVMS):
     o = OSES[i % len(OSES)]
@@ -37,6 +41,15 @@ for i in range(NVMS):
                 "os_name": o[2], "firmware": "efi", "template": False, "autostart": True, "persistent": True,
                 "description": "", "created_by": "admin", "disk_count": 1, "nic_count": 1, "has_snapshots": False,
                 "ip": f"192.168.10.{100 + i}"})
+
+
+def update_state():
+    # a host on an even port (the second dev host, 9002) has an LSX-VE update and Rocky Linux packages waiting
+    avail = PORT % 2 == 0
+    return {"enabled": True, "available": avail, "checked": STATE["checked"] or time.time() - 6 * 3600,
+            "latest": {"version": "1.3.1", "build": "20261203-0900"} if avail else None, "error": None,
+            "reboot_pending": False, "lsxve_available": avail,
+            "rpm_updates": {"count": 12 if avail else 0, "kernel": "5.14.0-741.28.1.el9_9" if avail else None}}
 
 
 def vm_stats(vm):
@@ -74,6 +87,32 @@ def vm_detail(vm):
         "guest": {"agent": "connected" if vm["state"] == "running" else None, "hostname": vm["name"] + ".lab.local",
                   "os_name": vm["os_name"], "os_version": "", "kernel": None},
         "snapshots": [], "pending_restart": False, "console": {"type": "vnc", "available": vm["state"] == "running"}}
+
+
+def task(kind, desc, target, name, work=None, seconds=3.0):
+    """A host task that runs for ``seconds`` with progress; work() runs at the end, its dict is the result."""
+    t = {"id": secrets.token_hex(8), "kind": kind, "description": desc, "target": target, "target_name": name,
+         "username": "lsxmc", "state": "running", "progress": 0, "message": "", "created": time.time(),
+         "started": time.time(), "finished": None, "result": None}
+    STATE["tasks"].append(t)
+
+    def run():
+        steps = max(1, int(seconds * 2))
+        for i in range(steps):
+            time.sleep(seconds / steps)
+            t["progress"] = int(100 * (i + 1) / (steps + 1))
+        try:
+            t["result"] = work() if work else None
+            t.update(state="success", progress=100, message=(t["result"] or {}).get("message", "Completed"))
+        except Exception as e:  # noqa: BLE001
+            t.update(state="error", message=str(e))
+        t["finished"] = time.time()
+    threading.Thread(target=run, daemon=True).start()
+    return t
+
+
+def slug(name):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-")[:63] or "vm"
 
 
 class H(BaseHTTPRequestHandler):
@@ -145,12 +184,36 @@ class H(BaseHTTPRequestHandler):
                 "settings": {}})
         if p == "/api/v1/tasks":
             return self.send(200, STATE["tasks"][-30:][::-1])
+        if p.startswith("/api/v1/tasks/"):
+            t = next((x for x in STATE["tasks"] if x["id"] == p.split("/")[4]), None)
+            return self.send(200, t) if t else self.err(404, "no such task", "not_found")
+        m = re.match(r"^/api/v1/storage/datastores/([^/]+)/(volumes|files/(.+))$", p)
+        if m:
+            ds = urllib.parse.unquote(m.group(1))
+            if ds not in FILES:
+                return self.err(404, f"no datastore {ds}", "not_found")
+            if m.group(2) == "volumes":
+                return self.send(200, [{"name": n, "capacity": len(b), "allocation": len(b), "format": "raw",
+                                        "path": f"/lsxve/datastores/{ds}/{n}", "used_by": []}
+                                       for n, b in sorted(FILES[ds].items())])
+            name = urllib.parse.unquote(m.group(3))
+            data = FILES[ds].get(name)
+            if data is None:
+                return self.err(404, f"File {name} not found in datastore {ds}", "not_found")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            for i in range(0, len(data), 1 << 20):
+                self.wfile.write(data[i:i + (1 << 20)])
+                time.sleep(0.05)
+            return None
+        if p == "/api/v1/host/update/history":
+            return self.send(200, STATE["history"])
         if p == "/api/v1/host/maintenance":
             return self.send(200, {"enabled": STATE["maintenance"], "running_vms": [], "running_cts": []})
         if p == "/api/v1/host/update":
-            return self.send(200, {"enabled": True, "available": False, "checked": time.time() - 600, "latest": None,
-                                   "error": None, "reboot_pending": False, "lsxve_available": False,
-                                   "rpm_updates": {"count": 0}})
+            return self.send(200, update_state())
         if p == "/api/v1/host/management":
             return self.send(200, {"managed": bool(STATE["console"]), **(STATE["console"] or {})})
         return self.err(404, f"no route {p}", "not_found")
@@ -183,13 +246,67 @@ class H(BaseHTTPRequestHandler):
                  "message": "", "created": time.time(), "started": time.time(), "finished": time.time()}
             STATE["tasks"].append(t)
             return self.send(202, t)
+        if p == "/api/v1/host/update/check":
+            time.sleep(1.5)
+            STATE["checked"] = time.time()
+            return self.send(200, update_state())
+        if p.startswith("/api/v1/vms/") and p.endswith("/export"):
+            vm = next((v for v in VMS if v["uuid"] == p.split("/")[4]), None)
+            if not vm:
+                return self.err(404, "no such VM", "not_found")
+            if vm["state"] != "shutoff":
+                return self.err(409, "Power off the virtual machine before exporting it", "conflict")
+            ds = b.get("datastore")
+            ova = slug(vm["name"]) + ".ova"
+            if ova in FILES.get(ds, {}):
+                return self.err(409, f"{ova} already exists in {ds}; delete it first", "conflict")
+
+            def work():
+                FILES[ds][ova] = secrets.token_bytes(6 * 1048576)      # 6 MiB stands in for the OVA
+                return {"message": f"Exported to [{ds}] {ova}"}
+            return self.send(202, task("vm.export", f"Export {vm['name']} to OVA", f"vm:{vm['uuid']}", vm["name"], work, 4))
+        if p == "/api/v1/vms/import":
+            ds, src = b.get("datastore"), b.get("file")
+            if src not in FILES.get(ds, {}):
+                return self.err(404, f"{src} not found in {ds}", "not_found")
+            if any(v["name"] == b.get("name") for v in VMS):
+                return self.err(409, f"A virtual machine named '{b.get('name')}' already exists", "conflict")
+
+            def work():
+                vm = {"uuid": str(uuid.uuid4()), "name": b["name"], "state": "running" if b.get("power_on") else "shutoff",
+                      "vcpus": b["vcpus"], "memory_mib": b["memory_mib"], "os_type": b.get("os_type", "linux"),
+                      "os_variant": b.get("os_variant", ""), "os_name": b.get("os_variant") or b.get("os_type", ""),
+                      "firmware": "efi" if b.get("firmware") == "uefi" else "bios", "template": False,
+                      "autostart": bool(b.get("autostart")), "persistent": True, "description": b.get("description", ""),
+                      "created_by": "lsxmc", "disk_count": 1, "nic_count": b.get("nic_count", 1), "has_snapshots": False,
+                      "ip": f"192.168.10.{200 + len(VMS)}", "datastore": b.get("target_datastore"), "network": b.get("network")}
+                VMS.append(vm)
+                return {"uuid": vm["uuid"], "message": f"Imported {src} as {b['name']} (1 disk(s))"}
+            return self.send(202, task("vm.import", f"Import {src} as virtual machine {b.get('name')}",
+                                       f"vm:{b.get('name')}", b.get("name"), work, 5))
         return self.err(404, f"no route {p}", "not_found")
 
     def do_PUT(self):
         p = self.path.split("?")[0]
-        b = self.body()
         if not self.authed():
             return
+        m = re.match(r"^/api/v1/storage/datastores/([^/]+)/files/(.+)$", p)
+        if m:
+            ds, name = urllib.parse.unquote(m.group(1)), urllib.parse.unquote(m.group(2))
+            n = int(self.headers.get("Content-Length") or 0)
+            if ds not in FILES:
+                return self.err(404, f"no datastore {ds}", "not_found")
+            if name in FILES[ds]:
+                return self.err(409, f"A file named {name} already exists in {ds}", "conflict")
+            data = bytearray()
+            while len(data) < n:
+                chunk = self.rfile.read(min(1 << 20, n - len(data)))
+                if not chunk:
+                    return self.err(400, "Upload failed: client disconnected", "upload_failed")
+                data += chunk
+            FILES[ds][name] = bytes(data)
+            return self.send(201, {"name": name, "size": n, "task": secrets.token_hex(8)})
+        b = self.body()
         if p == "/api/v1/host/maintenance":
             STATE["maintenance"] = bool(b.get("enabled"))
             return self.send(200, {"enabled": STATE["maintenance"]})
@@ -202,6 +319,18 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/v1/host/management":
             STATE["token"], STATE["console"] = "", None
             return self.send(200, {"managed": False})
+        m = re.match(r"^/api/v1/storage/datastores/([^/]+)/volumes/(.+)$", p)
+        if m:
+            ds, name = urllib.parse.unquote(m.group(1)), urllib.parse.unquote(m.group(2))
+            if FILES.get(ds, {}).pop(name, None) is None:
+                return self.err(404, f"no volume {name}", "not_found")
+            return self.send(200, {"message": f"Volume {name} deleted"})
+        if p.startswith("/api/v1/vms/"):
+            vm = next((v for v in VMS if v["uuid"] == p.split("/")[4]), None)
+            if not vm:
+                return self.err(404, "no such VM", "not_found")
+            return self.send(202, task("vm.delete", f"Delete virtual machine {vm['name']}", f"vm:{vm['uuid']}", vm["name"],
+                                       lambda: VMS.remove(vm) or {"message": f"{vm['name']} deleted"}, 2))
         return self.err(404, f"no route {p}", "not_found")
 
 

@@ -175,6 +175,69 @@ class HostClient:
             raise HostError(msg, kind, r.status, err.get("code", ""))
         return r.status, payload, rh
 
+    # -- streaming (VM migration: a datastore file from one host to another) -------------------------
+    def _headers(self) -> dict:
+        h = {"Host": host_header(self.address, self.port), "User-Agent": "LSX-VE-Management-Console"}
+        if self.token:
+            h["Authorization"] = f"Bearer {self.token}"
+        return h
+
+    def download(self, path: str):
+        """Yields the body of a GET in 1 MiB chunks."""
+        c = self._connect()
+        try:
+            c.request("GET", path, None, {**self._headers(), "Accept": "application/octet-stream"})
+            r = c.getresponse()
+            if r.status >= 400:
+                raw = r.read(65536)
+                try:
+                    msg = (json.loads(raw.decode()).get("error") or {}).get("message") or f"HTTP {r.status}"
+                except (ValueError, AttributeError):
+                    msg = f"HTTP {r.status}"
+                raise HostError(msg, "auth" if r.status == 401 else "http", r.status)
+            while True:
+                chunk = r.read(1048576)
+                if not chunk:
+                    return
+                yield chunk
+        except (OSError, http.client.HTTPException) as e:
+            raise HostError(f"download from {self.address} failed: {_reason(e)}") from e
+        finally:
+            c.close()
+
+    def upload(self, path: str, size: int, chunks) -> Any:
+        """PUT ``size`` bytes from the iterable ``chunks``; the host's JSON answer."""
+        c = self._connect()
+        try:
+            c.putrequest("PUT", path, skip_host=True, skip_accept_encoding=True)
+            for k, val in {**self._headers(), "Content-Type": "application/octet-stream", "Content-Length": str(size),
+                           "Accept": "application/json"}.items():
+                c.putheader(k, val)
+            c.endheaders()
+            sent = 0
+            for chunk in chunks:
+                sent += len(chunk)
+                if sent > size:
+                    raise HostError("the source file is larger than announced", "protocol")
+                c.send(chunk)
+            if sent != size:
+                raise HostError(f"the source sent {sent} of {size} bytes", "protocol")
+            r = c.getresponse()
+            raw = r.read(MAX_RESPONSE)
+        except (OSError, http.client.HTTPException) as e:
+            raise HostError(f"upload to {self.address} failed: {_reason(e)}") from e
+        finally:
+            c.close()
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else None
+        except ValueError:
+            payload = None
+        if r.status >= 400:
+            err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            raise HostError(err.get("message") or f"HTTP {r.status}", "auth" if r.status == 401 else "http", r.status,
+                            err.get("code", ""))
+        return payload
+
     def get(self, path: str) -> Any:
         return self.request("GET", path)[1]
 

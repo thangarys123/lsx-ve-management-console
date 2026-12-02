@@ -388,6 +388,48 @@ class Inventory:
                     out.append({**a, "host_id": h["id"], "host_name": name, "source": "host"})
         return out
 
+    # -- updates of the hosts ------------------------------------------------------------------------
+    def set_update(self, hid: int, st: dict) -> None:
+        """Keep the result of an update check made through the console (shown before the next poll)."""
+        with self._lock:
+            if hid in self.state:
+                self.state[hid]["update"] = st
+        self._changed(hid)
+
+    def updates(self) -> List[dict]:
+        out = []
+        dcs = {d["id"]: d["name"] for d in self.datacenters()}
+        for h in self.hosts():
+            st = self._st(h["id"])
+            u = st.get("update") or {}
+            out.append({"id": h["id"], "name": h["name"] or h["address"], "datacenter_id": h["datacenter_id"],
+                        "datacenter": dcs.get(h["datacenter_id"], ""), "status": st.get("status", "connecting"),
+                        "version": (st.get("summary") or {}).get("version"),
+                        "build": (st.get("summary") or {}).get("build"),
+                        "maintenance": bool((st.get("maintenance") or {}).get("enabled")),
+                        **{k: u.get(k) for k in ("available", "latest", "checked", "error", "reboot_pending",
+                                                  "lsxve_available", "rpm_updates", "enabled")}})
+        return out
+
+    def check_updates(self, dc_id: Optional[int] = None) -> List[dict]:
+        """"Check for updates" on every connected host (of one datacenter), in parallel."""
+        import concurrent.futures
+        hosts = [h for h in self.hosts() if (dc_id is None or h["datacenter_id"] == dc_id)
+                 and self._st(h["id"]).get("status") == "connected"]
+
+        def one(h):
+            try:
+                self.set_update(h["id"], self.client(h, 120).call("POST", "/api/v1/host/update/check"))
+            except HostError as e:
+                with self._lock:
+                    st = self.state.setdefault(h["id"], {})
+                    st["update"] = {**(st.get("update") or {}), "error": e.message, "checked": time.time()}
+                self._changed(h["id"])
+        if hosts:
+            with concurrent.futures.ThreadPoolExecutor(min(8, len(hosts))) as ex:
+                list(ex.map(one, hosts))
+        return self.updates()
+
     def tree(self) -> dict:
         dcs = []
         hosts = self.hosts()

@@ -5,6 +5,30 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-02
+
+Update **1.1.0** (build 20261202-1526): directory logins (Active Directory / LDAP), moving VMs between hosts, and one update check for all hosts.
+
+### Added
+- Directory logins (Administration > Directory): users of Active Directory or another LDAP directory (OpenLDAP,
+  389 Directory Server, FreeIPA) log in with their directory account. Several servers tried in order, ldaps:// or
+  StartTLS with certificate verification (optional own CA), a service account, user filter and group search with
+  presets (Active Directory nested groups included), group → role mappings in order of priority, and a Test that
+  shows every step and the role a user would get. Directory users appear in Users with the source "Directory";
+  their role is read from the groups at every login, their password stays in the directory. Local accounts always
+  log in locally, also when the directory is down, and only local administrators count as the last administrator.
+- Migrate (VM > Actions > Migrate): moves a virtual machine to another host and datastore while it is powered
+  off. The source host exports it to an OVA, the console streams the file to the target host, which imports it;
+  then the transfer files and the original VM are deleted (or the original is kept, powered off). Optionally shuts
+  the guest down first and powers the VM on afterwards. No shared storage needed. New permission `vm.migrate`
+  (Administrator role).
+- Updates tab of the console and of each datacenter: the update state of every host (installed release,
+  available LSX-VE and Rocky Linux updates, last check) and "Check all hosts for updates".
+
+### Fixed
+- Check for updates on a host's Updates tab showed the old result until the next poll of the host; it now shows
+  the new result at once.
+
 ## [1.0.1] - 2026-12-02
 
 Update **1.0.1** (build 20261202-1406): the certificate thumbprint on a host's Summary shows as text again.

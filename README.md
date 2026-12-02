@@ -24,16 +24,23 @@ of the hosts.
   Restart / Shut down host.
 * **Virtual machines.** Summary (guest OS, IP addresses, hardware, related objects), power operations,
   snapshots; the web console and "Open in the host client" open on the host itself.
+* **Migrate.** A VM moves to another host and datastore while it is powered off: the source host
+  exports it to an OVA, the console streams the file to the target host, which imports it; then the
+  transfer files and (unless kept) the original VM are deleted. No shared storage is needed
+  (`inventory/migrate.py`). There is no live migration.
 * **Recent Tasks / Alarms** at the bottom: the tasks and triggered alarms of the console and of every
   host, merged.
 * **Updates.** The console updates itself the way an LSX-VE host does (Updates tab of the console:
-  check, download, verify, install, Rocky Linux packages with dnf, restart only when you choose), and
-  the Updates tab of each host checks and installs that host's LSX-VE updates.
+  check, download, verify, install, Rocky Linux packages with dnf, restart only when you choose). The
+  Updates tab of the console and of each datacenter lists the update state of every host and checks
+  them all at once; the Updates tab of a host checks and installs that host's updates.
+* **Directory logins.** Users of Active Directory or another LDAP directory log in with their
+  directory account; group → role mappings give the role (Administration > Directory). Local
+  accounts keep working when the directory is down.
 * **Administration** (user menu): system, alarms, syslog / SNMP, services, security & SSH, firewall,
-  certificate, update, support bundle, users and roles of the console.
+  certificate, update, support bundle, users, roles and directory of the console.
 
-Migration of virtual machines between hosts is the next phase; it is not offered yet. The console
-shows no control without a working backend behind it.
+The console shows no control without a working backend behind it.
 
 ## Requirements
 
@@ -45,7 +52,9 @@ shows no control without a working backend behind it.
 ```
 src/lsxmc/        backend (Python 3.9 standard library only)
   api/            HTTPS API, sessions, RBAC, tasks, alarms; routes_inventory.py = the inventory API
-  inventory/      client.py (HTTPS to a host, pinned thumbprint), manager.py (datacenters, hosts, polling)
+  inventory/      client.py (HTTPS to a host, pinned thumbprint), manager.py (datacenters, hosts, polling),
+                  migrate.py (moving a VM between hosts)
+  common/ldap.py  LDAPv3 client for directory logins (api/directory.py)
   agent/          privileged agent (fixed operation table) for the appliance's own configuration
   dcui/           local text console (F2 menu)
   host/           appliance configuration, updates (update.py, updater.py, rpms.py)
@@ -53,7 +62,7 @@ web/              React web client (Vite)
 installer/        Anaconda kickstarts and the text installer (lsxmc-setup.py)
 packaging/        systemd units, firewalld service, install-lsxmc.sh
 build/            ISO and update builder (build.py, publish.py)
-tests/            test_units.py, fake_host.py, smoke_console.py, verify_iso.py
+tests/            test_units.py, fake_host.py, fake_ldap.py, smoke_console.py, verify_iso.py
 ```
 
 ## Development
@@ -62,6 +71,7 @@ tests/            test_units.py, fake_host.py, smoke_console.py, verify_iso.py
 cd web && npm ci && npm run build && cd ..
 python tests/fake_host.py 9001 esx-a 12        # stand-in LSX-VE hosts (plain HTTP, dev only)
 python tests/fake_host.py 9002 esx-b 6
+python tests/fake_ldap.py 10389                # stand-in LDAP directory (Administration > Directory)
 cd src && LSXMC_DEV=1 LSXMC_DEV_PLAIN_HOSTS=1 LSXMC_DEV_ADMIN_PASSWORD='Dev-Passw0rd!' python -m lsxmc.api.app
 python tests/smoke_console.py                  # http://127.0.0.1:8444; hosts 127.0.0.1:9001 / 9002, admin / admin
 ```
