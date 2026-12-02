@@ -7,6 +7,8 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [1.0.0] - 2026-12-02
 
+Update **1.0.0** (build 20261202-0800): first release of the LSX-VE Management Console.
+
 The first release: the vCenter Server of LSX-VE, an appliance of its own (ISO from Rocky Linux 9.9 Minimal).
 
 ### Added
