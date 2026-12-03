@@ -5,6 +5,26 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-03
+
+Update **1.3.0** (build 20261203-1054): Edit Settings of a virtual machine, the same dialog as in the host client.
+
+### Added
+- VM > Actions > **Edit settings** (and the pencil in the quick buttons): the Edit Settings dialog of the LSX-VE host
+  client, unchanged. Virtual Hardware: CPU (hot add, shares, limit), memory (hot add, reservation), hard disks
+  (extend, IOPS / MB/s limit, add, remove), network adapters (network, type, connected, add, remove), CD/DVD (ISO
+  library or a drive of the host), video card, sound card, USB controller, GPU / PCI / USB passthrough with VBIOS,
+  serial ports. VM Options: name, guest OS, notes, boot order, autostart, hiding the hypervisor for GPU drivers.
+  The changes go to the host as one reconfigure task, shown in Recent Tasks.
+- Permission **`vm.config`** (Administrator role; Operator and ReadOnly do not get it). New pass-through entries:
+  the reads of the dialog (hypervisor, datastores, ISO library, virtual networks, host networks, host devices,
+  VBIOS files), `PATCH /api/v1/vms/{uuid}`, `PUT /api/v1/vms/{uuid}/autostart`, `POST /api/v1/vbios`.
+
+### Verified
+- Dev console with fake hosts: the dialog on a running VM, CPU changed and autostart turned off, both applied on
+  the host and recorded in the audit log; type check, 22 unit tests (pass-through rules of the dialog included).
+- **Not verified** against a real LSX-VE host (the fake host applies only name, notes, CPU, memory and autostart).
+
 ## [1.2.1] - 2026-12-03
 
 Update **1.2.1** (build 20261203-0903): the Updates tab of a host looks and works like Manage > Update on the host itself.

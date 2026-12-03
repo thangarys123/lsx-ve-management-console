@@ -381,6 +381,25 @@ class MigrateTest(unittest.TestCase):
         self.assertIn("vm.migrate", dbmod.PERMISSIONS)
         self.assertIn("vm.migrate", dbmod.BUILTIN_ROLES["Administrator"][1])
         self.assertNotIn("vm.migrate", dbmod.BUILTIN_ROLES["Operator"][1])
+        self.assertIn("vm.config", dbmod.BUILTIN_ROLES["Administrator"][1])
+        self.assertNotIn("vm.config", dbmod.BUILTIN_ROLES["Operator"][1])
+
+    def test_edit_settings_passthrough(self):
+        """Edit Settings reaches only the reads it needs and the VM's own PATCH / autostart / VBIOS upload."""
+        from lsxmc.api import routes_inventory as ri
+        u = "0b7c8f5e-3a52-4f3e-9b8e-6d1f2c3a4b5c"
+
+        def rule(m, p):
+            return next(((perm, act) for mm, rx, perm, act in ri.PASS_RX if mm == m and rx.match(p)), None)
+        for p in ("/api/v1/hypervisor", "/api/v1/storage/datastores", "/api/v1/storage/isos", "/api/v1/network/virtual",
+                  "/api/v1/network/host", "/api/v1/host-devices", "/api/v1/vbios"):
+            self.assertEqual(rule("GET", p), ("inventory.view", ""), p)
+        self.assertEqual(rule("PATCH", f"/api/v1/vms/{u}"), ("vm.config", "vm.reconfigure"))
+        self.assertEqual(rule("PUT", f"/api/v1/vms/{u}/autostart"), ("vm.config", "vm.autostart"))
+        self.assertEqual(rule("POST", "/api/v1/vbios"), ("vm.config", "vm.vbios.upload"))
+        self.assertIsNone(rule("PATCH", "/api/v1/host/settings"))
+        self.assertIsNone(rule("DELETE", f"/api/v1/vms/{u}"))
+        self.assertIsNone(rule("DELETE", "/api/v1/vbios/x.rom"))
 
 
 def _free_port():

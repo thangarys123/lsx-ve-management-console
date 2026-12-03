@@ -37,9 +37,21 @@ PASS = [
     ("POST", r"/api/v1/host/update/check", "hosts.update", "host.update.check"),
     ("POST", r"/api/v1/host/update/install", "hosts.update", "host.update.install"),
     ("POST", r"/api/v1/host/power", "hosts.power", "host.power"),
+    # Edit Settings of a VM (the same dialog as in the host client): what it reads, and the changes
+    ("GET", r"/api/v1/hypervisor", "inventory.view", ""),
+    ("GET", r"/api/v1/storage/datastores", "inventory.view", ""),
+    ("GET", r"/api/v1/storage/isos", "inventory.view", ""),
+    ("GET", r"/api/v1/network/virtual", "inventory.view", ""),
+    ("GET", r"/api/v1/network/host", "inventory.view", ""),
+    ("GET", r"/api/v1/host-devices", "inventory.view", ""),
+    ("GET", r"/api/v1/vbios", "inventory.view", ""),
+    ("PATCH", rf"/api/v1/vms/{_U}", "vm.config", "vm.reconfigure"),
+    ("PUT", rf"/api/v1/vms/{_U}/autostart", "vm.config", "vm.autostart"),
+    ("POST", r"/api/v1/vbios", "vm.config", "vm.vbios.upload"),
 ]
 PASS_RX = [(m, re.compile("^" + p + "$"), perm, act) for m, p, perm, act in PASS]
 MAX_PASS_BODY = 64 * 1024
+MAX_PASS_BODY_OF = {"vm.vbios.upload": 3 * 1024 * 1024}     # a video BIOS of up to 2 MiB, base64 in JSON
 
 
 def _host_error(e: HostError) -> HTTPError:
@@ -234,7 +246,7 @@ def register(ctx: Ctx) -> None:
         full = path + ("?" + urllib.parse.urlencode(q) if q else "")
         body = None
         if req.method != "GET":
-            if len(req.body or b"") > MAX_PASS_BODY:
+            if len(req.body or b"") > MAX_PASS_BODY_OF.get(act, MAX_PASS_BODY):
                 raise HTTPError(413, "request too large", "too_large")
             body = req.json()
         res = await call(lambda: inv.client(h, 120 if act == "host.update.check" else 60).call(req.method, full, body))
@@ -396,5 +408,5 @@ def register(ctx: Ctx) -> None:
     r.add("GET", "/api/v1/inventory/networks", lister(inv.networks), "inventory.view")
     r.add("GET", "/api/v1/inventory/tasks", tasks, "inventory.view")
     r.add("GET", "/api/v1/inventory/alarms", alarms, "inventory.view")
-    for m in ("GET", "POST", "PUT", "DELETE"):
-        r.add(m, "/api/v1/hosts/{hid}/(?P<rest>api/v1/.+)", passthrough, "inventory.view")
+    for m in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        r.add(m, "/api/v1/hosts/{hid}/(?P<rest>api/v1/.+)", passthrough, "inventory.view", max_body=4 * 1024 * 1024)

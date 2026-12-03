@@ -9,6 +9,7 @@ import { api, enc } from "../api";
 import { Icon } from "../icons";
 import { useLive } from "../live";
 import { useSession } from "../session";
+import { EditVM } from "./EditVM";
 import { Btn, Confirm, DataTable, Dropdown, ErrorBox, Field, Loading, Modal, TaskState, useAction, useAsync, VmState } from "../ui";
 import { ago, bytes, cls, duration, mib, ts, OS_LABEL } from "../util";
 import { UpdateTab } from "./HostManage";
@@ -759,6 +760,7 @@ export function VmView() {
   const { data: vm, error, reload } = useAsync<any>(() => api.get(base), [base, version]);
   const [snap, setSnap] = useState(false);
   const [migrate, setMigrate] = useState(false);
+  const [edit, setEdit] = useState(false);
   const [ask, setAsk] = useState<string | null>(null);
   const host = tree?.datacenters.flatMap((d) => d.hosts).find((h) => h.id === Number(hid));
   if (error) return <div className="page"><ErrorBox error={error} onRetry={reload} /></div>;
@@ -771,9 +773,12 @@ export function VmView() {
       <button className="iconbtn" title="Shut down guest OS" disabled={!can("vm.power") || busy || vm.state !== "running"} onClick={() => setAsk("shutdown")}><Icon name="stop" size={15} /></button>
       <button className="iconbtn" title="Suspend" disabled={!can("vm.power") || busy || vm.state !== "running"} onClick={() => power("suspend")}><Icon name="pause" size={15} /></button>
       <button className="iconbtn" title="Take snapshot" disabled={!can("vm.snapshot")} onClick={() => setSnap(true)}><Icon name="snapshot" size={15} /></button>
+      <button className="iconbtn" title="Edit settings" disabled={!can("vm.config")} onClick={() => setEdit(true)}><Icon name="edit" size={15} /></button>
     </div>
     <Dropdown label="Actions" icon="more" items={[
       ...POWER.map((p) => ({ label: p.label, icon: p.icon, disabled: !can("vm.power") || !p.when(vm.state), onClick: () => (p.key === "poweroff" || p.key === "reset" || p.key === "shutdown" || p.key === "reboot") ? setAsk(p.key) : power(p.key) })),
+      "sep" as const,
+      { label: "Edit settings...", icon: "edit", disabled: !can("vm.config"), onClick: () => setEdit(true) },
       "sep" as const,
       { label: "Take snapshot...", icon: "snapshot", disabled: !can("vm.snapshot"), onClick: () => setSnap(true) },
       { label: "Migrate...", icon: "host", disabled: !can("vm.migrate") || (tree?.datacenters.flatMap((d) => d.hosts).length ?? 0) < 2, onClick: () => setMigrate(true) },
@@ -830,6 +835,7 @@ export function VmView() {
           { key: "n", label: "Network", render: (n: any) => n.network ?? n.bridge ?? "—" }, { key: "m", label: "MAC address", render: (n: any) => <span className="mono">{n.mac}</span> },
           { key: "a", label: "Adapter", render: (n: any) => n.model }, { key: "l", label: "Connected", render: (n: any) => n.link === "down" ? "No" : "Yes" }]} />}
         {snap && <SnapshotDialog base={base} onClose={() => { setSnap(false); reload(); }} />}
+        {edit && <EditVM vm={vm} base={`/api/v1/hosts/${hid}`} onClose={() => { setEdit(false); reload(); }} />}
         {migrate && <MigrateDialog vm={vm} hostId={Number(hid)} onClose={() => setMigrate(false)} />}
         {ask && <Confirm title={POWER.find((p) => p.key === ask)?.label ?? ask} danger={ask === "poweroff" || ask === "reset"} confirmLabel={POWER.find((p) => p.key === ask)?.label}
           message={`${POWER.find((p) => p.key === ask)?.label} ${vm.name}?`} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); power(ask); }} />}

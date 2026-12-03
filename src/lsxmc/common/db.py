@@ -105,6 +105,7 @@ PERMISSIONS = {
     "vm.power": "Power operations on virtual machines and containers",
     "vm.snapshot": "Create, revert and delete VM snapshots",
     "vm.migrate": "Move virtual machines to another host",
+    "vm.config": "Change the settings of virtual machines (Edit Settings: hardware, options, autostart)",
     "hosts.maintenance": "Put hosts into and out of maintenance mode",
     "hosts.update": "Check for and install updates on hosts",
     "hosts.power": "Restart or shut down hosts",

@@ -57,6 +57,13 @@ for i in range(NVMS):
                 "networks": ["VM Network", "RouterLAN"] if i % 2 == 0 else ["VM Network"]})
 
 
+HV_INFO = {"host_threads": 32, "host_memory_mib": 131072, "host_mhz": 1800,
+           "os_types": {"linux": "Linux", "windows": "Microsoft Windows", "other": "Other"},
+           "os_catalog": [{"id": o[1], "label": o[2], "family": o[0]} for o in OSES],
+           "disk_buses": ["virtio", "scsi", "sata"], "nic_models": ["virtio", "e1000e", "rtl8139"],
+           "video_models": ["virtio", "vga", "bochs"]}
+
+
 def nics_of(vm):
     base = VMS.index(vm) if vm in VMS else 0
     return [{"mac": vm.get("macs", {}).get(j) or "52:54:00:%02x:%02x:%02x" % (PORT % 256, base, j), "model": "virtio",
@@ -130,6 +137,12 @@ def vm_detail(vm):
         "guest_ips": [{"interface": "eth0", "address": vm["ip"], "prefix": 24, "link_local": False}] if vm["state"] == "running" else [],
         "guest": {"agent": "connected" if vm["state"] == "running" else None, "hostname": vm["name"] + ".lab.local",
                   "os_name": vm["os_name"], "os_version": "", "kernel": None},
+        "config": {"vcpus": vm["vcpus"], "memory_mib": vm["memory_mib"], "boot_order": ["disk", "cdrom"]},
+        "resources": vm.get("resources") or {"cpu_shares": 1000 * vm["vcpus"], "cpu_hotadd": False, "mem_locked": False,
+                                            "mem_hotadd": False, "video": {"model": "virtio", "vram_mib": 16}},
+        "autostart_cfg": vm.get("autostart_cfg") or {"enabled": vm["autostart"], "order": 0, "start_delay": -1,
+                                                     "stop_delay": -1, "stop_action": "", "wait_heartbeat": False},
+        "sound": {"enabled": False},
         "snapshots": vm.get("snapshots") or [], "hostdevs": vm.get("hostdevs") or [], "pending_restart": False,
         "console": {"type": "vnc", "available": vm["state"] == "running"}}
 
@@ -304,8 +317,14 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/v1/vms":
             return self.send(200, [{**v, **vm_stats(v)} for v in VMS])
         if p == "/api/v1/hypervisor":
-            return self.send(200, {"available": True, **({} if LEGACY else
+            return self.send(200, {"available": True, **HV_INFO, **({} if LEGACY else
                                                          {"migration": {"version": 1, "cold": True, "live": True}})})
+        if p == "/api/v1/network/virtual":
+            return self.send(200, [{"name": "VM Network", "active": True}, {"name": "RouterLAN", "active": True}])
+        if p == "/api/v1/network/host":
+            return self.send(200, {"nics": [{"name": "br0", "kind": "bridge"}]})
+        if p == "/api/v1/vbios":
+            return self.send(200, [])
         if not LEGACY and p.startswith("/api/v1/vms/") and p.endswith("/migration"):
             vm = next((v for v in VMS if v["uuid"] == p.split("/")[4]), None)
             if not vm:
@@ -551,6 +570,41 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/v1/host/maintenance":
             STATE["maintenance"] = bool(b.get("enabled"))
             return self.send(200, {"enabled": STATE["maintenance"]})
+        if p.startswith("/api/v1/vms/") and p.endswith("/autostart"):
+            vm = next((v for v in VMS if v["uuid"] == p.split("/")[4]), None)
+            if not vm:
+                return self.err(404, "no such VM", "not_found")
+            vm["autostart_cfg"] = b
+            vm["autostart"] = bool(b.get("enabled"))
+            return self.send(200, b)
+        return self.err(404, f"no route {p}", "not_found")
+
+    def do_PATCH(self):
+        """PATCH /api/v1/vms/{uuid} (Edit Settings): the fake applies name, notes, vCPUs and memory."""
+        p = self.path.split("?")[0]
+        if not self.authed():
+            return
+        b = self.body()
+        if p.startswith("/api/v1/vms/") and p.count("/") == 4:
+            vm = next((v for v in VMS if v["uuid"] == p.split("/")[4]), None)
+            if not vm:
+                return self.err(404, "no such VM", "not_found")
+            STATE["last_patch"] = b
+
+            def work():
+                for k, f in (("name", "name"), ("description", "description"), ("vcpus", "vcpus"),
+                             ("memory_mib", "memory_mib")):
+                    if k in b:
+                        vm[f] = b[k]
+                if "cpu_shares" in b or "cpu_hotadd" in b or "mem_hotadd" in b or "mem_lock" in b:
+                    r = dict(vm_detail(vm)["resources"])
+                    r.update({k2: b[k1] for k1, k2 in (("cpu_shares", "cpu_shares"), ("cpu_hotadd", "cpu_hotadd"),
+                                                       ("mem_hotadd", "mem_hotadd"), ("mem_lock", "mem_locked"))
+                              if k1 in b})
+                    vm["resources"] = r
+                return {"message": f"{vm['name']} reconfigured ({', '.join(sorted(b))})"}
+            return self.send(202, task("vm.reconfigure", f"Reconfigure virtual machine {vm['name']}",
+                                       f"vm:{vm['uuid']}", vm["name"], work, 1))
         return self.err(404, f"no route {p}", "not_found")
 
     def do_DELETE(self):
