@@ -5,6 +5,20 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-03
+
+Update **1.2.1** (build 20261203-0903): the Updates tab of a host looks and works like Manage > Update on the host itself.
+
+### Changed
+- Host > Updates is the same page as Manage > Update in the host client (and Administration > Update of the
+  console): state with the update glyph, available LSX-VE release with "What's new", release notes and size,
+  Rocky Linux packages and kernel, Download and install with download / install progress, Restart now when a
+  restart is pending, installed release, update source and the update history grouped by kind. It reads the host
+  through the console (new pass-through reads: `GET /api/v1/host/update`, `GET /api/v1/tasks?state=`).
+
+### Verified
+- Dev console with fake hosts: the Updates tab of a host with updates waiting; type check, 21 unit tests.
+
 ## [1.2.0] - 2026-12-02
 
 Update **1.2.0** (build 20261202-2218): live migration of running VMs, and powered-off migration that keeps the VM as it is (UUID, MAC addresses, snapshots, UEFI/TPM state, a network per adapter, device mapping), with hosts on LSX-VE 1.4.0.

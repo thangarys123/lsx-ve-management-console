@@ -77,10 +77,22 @@ def disk_file(vm):
 def update_state():
     # a host on an even port (the second dev host, 9002) has an LSX-VE update and Rocky Linux packages waiting
     avail = PORT % 2 == 0
+    repo = "https://github.com/thangarys123/lsx-ve"
     return {"enabled": True, "available": avail, "checked": STATE["checked"] or time.time() - 6 * 3600,
-            "latest": {"version": "1.3.1", "build": "20261203-0900"} if avail else None, "error": None,
+            "next_check": time.time() + 3 * 3600, "schedule": "daily at 17:00", "installable": True,
+            "source": "https://raw.githubusercontent.com/thangarys123/lsx-ve/releases/latest.json",
+            "version": VERSION, "build": "20261202-2216", "hostname": NAME,
+            "latest": {"version": "1.4.1", "build": "20261203-0900", "released": "2026-12-03",
+                       "notes": repo + "/blob/main/CHANGELOG.md", "url": repo,
+                       "package": {"size": 657408}} if avail else None, "error": None,
+            "changes": [{"version": "1.4.1", "text": "Live migration: progress shows the remaining memory; fixes."}]
+            if avail else [],
+            "current_notes": {"version": VERSION, "text": "VMs move between hosts natively, powered off or live."},
             "reboot_pending": False, "lsxve_available": avail,
-            "rpm_updates": {"count": 12 if avail else 0, "kernel": "5.14.0-741.28.1.el9_9" if avail else None}}
+            "rpm_updates": {"count": 12 if avail else 0, "updates": 12 if avail else 0, "missing": [],
+                            "kernel": "5.14.0-741.28.1.el9_9" if avail else None,
+                            "pending": [{"name": n} for n in ("kernel", "openssl-libs", "glibc", "systemd", "curl")]
+                            if avail else []}}
 
 
 def vm_stats(vm):

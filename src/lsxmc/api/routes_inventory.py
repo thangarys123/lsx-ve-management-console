@@ -23,6 +23,8 @@ PASS = [
     ("GET", r"/api/v1/host/hardware", "inventory.view", ""),
     ("GET", r"/api/v1/host/metrics", "inventory.view", ""),
     ("GET", r"/api/v1/host/update/history", "inventory.view", ""),
+    ("GET", r"/api/v1/host/update", "inventory.view", ""),
+    ("GET", r"/api/v1/tasks", "inventory.view", ""),
     ("GET", r"/api/v1/network/vswitches", "inventory.view", ""),
     ("GET", r"/api/v1/events", "inventory.view", ""),
     ("GET", r"/api/v1/tasks/[0-9a-f]{16}", "inventory.view", ""),
@@ -228,7 +230,7 @@ def register(ctx: Ctx) -> None:
         if perm not in req.permissions:
             raise HTTPError(403, f"Permission '{perm}' required", "forbidden")
         h = await call(inv.host, hid)
-        q = {k: req.q(k) for k in ("since", "limit", "category", "severity") if req.q(k) is not None}
+        q = {k: req.q(k) for k in ("since", "limit", "category", "severity", "state") if req.q(k) is not None}
         full = path + ("?" + urllib.parse.urlencode(q) if q else "")
         body = None
         if req.method != "GET":

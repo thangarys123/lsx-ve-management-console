@@ -653,7 +653,8 @@ export function HostView() {
         {tab === "vms" && <VmTable query={`?host=${hid}`} showHost={false} />}
         {tab === "datastores" && <DatastoreTable query={`?host=${hid}`} />}
         {tab === "networks" && <NetworkTable query={`?host=${hid}`} />}
-        {tab === "updates" && <HostUpdates h={h} reload={reload} />}
+        {tab === "updates" && (h.status === "connected" ? <UpdateTab key={h.id} host={{ id: h.id, name: h.name }} />
+          : <div className="alert warn"><Icon name="warn" /><div className="grow">The host is not connected: its updates cannot be read.</div></div>)}
         {dlg === "maint" && <Confirm title="Enter maintenance mode" confirmLabel="Enter maintenance mode" onClose={() => setDlg("")}
           message={<><p>No virtual machine or container can be powered on on <b>{h.name}</b> while it is in maintenance mode.</p>
             <p className="small muted">Running VMs and containers keep running: shut them down first, or move VMs to another host (VM &gt; Actions &gt; Migrate).</p></>}
@@ -734,41 +735,6 @@ function MoveDialog({ h, onClose }: { h: any; onClose: () => void }) {
       footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || dc === h.datacenter_id} onClick={() => run(() => api.patch(`/api/v1/hosts/${h.id}`, { datacenter_id: dc }), "Host moved").then(onClose)}>Move</Btn></>}>
       <Field label="Datacenter"><select value={dc} onChange={(e) => setDc(Number(e.target.value))}>{tree?.datacenters.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
     </Modal>
-  );
-}
-
-function HostUpdates({ h, reload }: { h: any; reload: () => void }) {
-  const { can } = useSession();
-  const { run, busy } = useAction();
-  const u = h.update ?? {};
-  const ok = h.status === "connected";
-  const hist = useAsync<any[]>(() => ok ? api.get(`/api/v1/hosts/${h.id}/api/v1/host/update/history`) : Promise.resolve([]), [h.id, ok]);
-  const rpm = u.rpm_updates?.count ?? 0;
-  return (
-    <div className="stack">
-      <div className="wu-hero" style={{ marginBottom: 8 }}>
-        <div className="wu-state">
-          <h2>{u.available ? "Updates available" : u.error ? "The last update check failed" : u.checked ? "The host is up to date" : "Not checked yet"}</h2>
-          <div className="wu-sub">Installed: LSX-VE {h.version ?? "—"} · last checked {ts(u.checked)}{u.error ? ` — ${u.error}` : ""}{u.reboot_pending ? " · restart required" : ""}</div>
-        </div>
-        <div className="btn-group">
-          <Btn disabled={!ok || busy || !can("hosts.update")} onClick={() => run(() => api.post(`/api/v1/hosts/${h.id}/api/v1/host/update/check`), "Update check finished").then(reload)}>Check for updates</Btn>
-          {u.available && <Btn kind="primary" disabled={!ok || busy || !can("hosts.update")} onClick={() => run(() => api.post(`/api/v1/hosts/${h.id}/api/v1/host/update/install`), "Update started on the host (Recent tasks)").then(reload)}>Download and install</Btn>}
-        </div>
-      </div>
-      {u.available && <div className="wu-card"><div className="wu-text">
-        {u.lsxve_available && u.latest && <div><b>LSX-VE {u.latest.version}</b> (build {u.latest.build})</div>}
-        {rpm > 0 && <div>Rocky Linux updates: {rpm} package(s){u.rpm_updates?.kernel ? `, kernel ${u.rpm_updates.kernel}` : ""}</div>}
-        <div className="small muted">Virtual machines and containers keep running; the host's management services restart. A new kernel waits for a restart you start.</div>
-      </div></div>}
-      <h3 className="sec-h">Update history</h3>
-      <DataTable rows={hist.data ?? []} rowKey={(r: any) => `${r.id}:${r.kind}`} empty="No updates installed yet" cols={[
-        { key: "t", label: "Update", render: (r: any) => r.title },
-        { key: "s", label: "Result", render: (r: any) => <span className={cls("status", r.ok ? "ok" : "error")}>{r.ok ? "Installed" : "Failed"}</span> },
-        { key: "d", label: "Details", render: (r: any) => <span className="small muted">{r.ok ? r.detail : r.error}</span> },
-        { key: "w", label: "Time", render: (r: any) => ts(r.time) },
-      ]} />
-    </div>
   );
 }
 

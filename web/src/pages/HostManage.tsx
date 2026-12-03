@@ -84,10 +84,29 @@ function updatePhase(t: Task | null, restarting: boolean): { label: string; pct:
   return { label: "Installing", pct: Math.round(((p - 35) / 59) * 100) };
 }
 
-export function UpdateTab() {
+export function UpdateTab({ host }: { host?: { id: number; name: string } } = {}) {
+  // host: the Updates tab of an LSX-VE host in the inventory (its own update API, through the console);
+  // otherwise the console's own update (Administration > Update)
+  const base = host ? `/api/v1/hosts/${host.id}` : "";
+  const P = host ? "LSX-VE" : "LSX-MC";
+  const T = host ? {
+    restartRequired: "The host restarts only when you choose: restart it to finish the update. Running virtual machines are shut down and started again by their autostart settings.",
+    rebooting: "This page updates when the host is back. This takes a few minutes; virtual machines start again by their autostart settings.",
+    restarted: "This page updates when the host answers again; virtual machines and containers keep running.",
+    keepRunning: "Virtual machines and containers keep running.",
+    confirm: "The host restarts now to finish the LSX-VE update. Running virtual machines are shut down (stop action and order from Autostart) and containers are stopped; those with autostart start again. The host is unavailable for a few minutes.",
+    conf: "/etc/lsxve/lsxve.conf", api: "lsxve-api",
+  } : {
+    restartRequired: "The console restarts only when you choose: restart it to finish the update. The hosts and their virtual machines are not affected.",
+    rebooting: "The console reloads when the host is back. This takes a few minutes; the hosts and their virtual machines keep running.",
+    restarted: "The console reloads when the appliance answers again; the hosts are not affected.",
+    keepRunning: "The hosts and their virtual machines are not affected.",
+    confirm: "The console appliance restarts now to finish the LSX-MC update. The hosts and their virtual machines keep running; the console is unavailable for a few minutes.",
+    conf: "/etc/lsxmc/lsxmc.conf", api: "lsxmc-api",
+  };
   const { can } = useSession();
   const { tasks } = useLive();
-  const { data, error, reload } = useAsync(() => api.get<UpdateStatus>("/api/v1/host/update"));
+  const { data, error, reload } = useAsync(() => api.get<UpdateStatus>(`${base}/api/v1/host/update`));
   const { run, busy } = useAction();
   const [taskId, setTaskId] = useState<string | null>(null);
   const [polled, setPolled] = useState<Task | null>(null);
@@ -100,7 +119,7 @@ export function UpdateTab() {
 
   // an install started earlier (or from another browser) is picked up when the page opens
   useEffect(() => {
-    api.get<Task[]>("/api/v1/tasks?state=active").then((ts) => {
+    api.get<Task[]>(`${base}/api/v1/tasks?state=active`).then((ts) => {
       const t = (ts ?? []).find((x) => x.kind === "host.update");
       if (t) setTaskId((cur) => cur ?? t.id);
     }).catch(() => {});
@@ -111,7 +130,7 @@ export function UpdateTab() {
     let done = false;
     const tick = () => {
       if (done) return;
-      api.get<Task>(`/api/v1/tasks/${taskId}`).then((t) => {
+      api.get<Task>(`${base}/api/v1/tasks/${taskId}`).then((t) => {
         setPolled(t);
         if (t.state === "success" || t.state === "error") done = true;
       }).catch(() => {});
@@ -120,7 +139,7 @@ export function UpdateTab() {
     const iv = window.setInterval(tick, 1000);
     return () => { done = true; window.clearInterval(iv); };
   }, [taskId]);
-  const live = taskId ? tasks.find((t) => t.id === taskId) : undefined;
+  const live = taskId && !host ? tasks.find((t) => t.id === taskId) : undefined;
   const task: Task | null = (live && (!polled || live.progress >= polled.progress || live.state !== "running") ? live : polled) ?? null;
 
   // after a successful install the API restarts: wait for the new release to answer, then reload the console
@@ -132,8 +151,10 @@ export function UpdateTab() {
   useEffect(() => {
     if (restarting === null) return;
     const t = window.setInterval(() => {
-      api.get<UpdateStatus>("/api/v1/host/update").then((st) => {
-        if (!restarting || st.version === restarting) window.location.reload();
+      api.get<UpdateStatus>(`${base}/api/v1/host/update`).then((st) => {
+        if (restarting && st.version !== restarting) return;
+        if (!host) { window.location.reload(); return; }
+        setRestarting(null); setTaskId(null); setPolled(null); setPlan(null); reload();
       }).catch(() => {});
     }, 3000);
     return () => window.clearInterval(t);
@@ -143,21 +164,21 @@ export function UpdateTab() {
     if (!rebooting) return;
     let down = false;
     const t = window.setInterval(() => {
-      api.get("/api/v1/public/info").then(() => { if (down) window.location.reload(); }).catch(() => { down = true; });
+      api.get(`${base}/api/v1/host/update`).then(() => { if (!down) return; if (host) { setRebooting(false); reload(); } else window.location.reload(); }).catch(() => { down = true; });
     }, 4000);
     return () => window.clearInterval(t);
   }, [rebooting]);
 
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Loading />;
-  const allowed = can("host.config");
+  const allowed = host ? can("hosts.update") : can("host.config");
   const installing = !!task && (task.state === "running" || task.state === "queued");
   const failed = task?.state === "error";
-  const check = () => run(() => api.post("/api/v1/host/update/check"), "Update check finished").then(reload);
+  const check = () => run(() => api.post(`${base}/api/v1/host/update/check`), "Update check finished").then(reload);
   // no confirmation: the button itself is the decision (the host keeps a copy and VMs keep running)
   const install = async () => {
-    setPlan({ lsx: !!data.lsxmc_available && !!data.latest?.package, rpm: data.rpm_updates?.count ?? 0, kernel: data.rpm_updates?.kernel ?? null });
-    const t = await run(() => api.post<Task>("/api/v1/host/update/install"));
+    setPlan({ lsx: !!(host ? (data as any).lsxve_available : data.lsxmc_available) && !!data.latest?.package, rpm: data.rpm_updates?.count ?? 0, kernel: data.rpm_updates?.kernel ?? null });
+    const t = await run(() => api.post<Task>(`${base}/api/v1/host/update/install`));
     if (t?.id) { setPolled(t); setTaskId(t.id); }
   };
   const last = data.checked ? `Last checked: ${ts(data.checked)} (${ago(data.checked)})` : "Not checked yet";
@@ -165,7 +186,7 @@ export function UpdateTab() {
   const target = restarting || data.latest?.version || "";
   const phase = updatePhase(task, restarting !== null);
   const phaseText = phase.pct === null ? phase.label : `${phase.label} - ${phase.pct}%`;
-  const showLsx = plan ? plan.lsx : !!data.lsxmc_available;
+  const showLsx = plan ? plan.lsx : !!(host ? (data as any).lsxve_available : data.lsxmc_available);
   const rpmCount = plan ? plan.rpm : data.rpm_updates?.count ?? 0;
   const kernel = plan ? plan.kernel : data.rpm_updates?.kernel ?? null;
   const rockyActive = !!task?.message?.startsWith("Installing Rocky");
@@ -177,11 +198,11 @@ export function UpdateTab() {
   const upd = (data.rpm_updates?.pending ?? []).map((p) => p.name);
   const rpmNames = [rpmNew.length ? `new: ${rpmNew.join(", ")}` : null,
     upd.length ? upd.slice(0, 8).join(", ") + (upd.length > 8 ? `, +${upd.length - 8} more` : "") : null].filter(Boolean).join(" · ");
-  const what = [showLsx ? `LSX-MC ${target}` : null, rpmCount ? `${rpmCount} Rocky Linux update${rpmCount === 1 ? "" : "s"}` : null].filter(Boolean).join(" and ");
+  const what = [showLsx ? `${P} ${target}` : null, rpmCount ? `${rpmCount} Rocky Linux update${rpmCount === 1 ? "" : "s"}` : null].filter(Boolean).join(" and ");
 
   let badge: Badge = "off";
   let title = "Updates switched off";
-  let sub = "This host does not look for new LSX-MC releases.";
+  let sub = `This host does not look for new ${P} releases.`;
   if (data.enabled) {
     if (data.available && data.latest) { badge = "new"; title = "Updates available"; sub = last + next; }
     else if (data.error) { badge = "err"; title = "The last update check failed"; sub = `${last} — ${data.error}`; }
@@ -197,14 +218,14 @@ export function UpdateTab() {
   const pending = !!data.reboot_pending && !rebooting;
   if (pending && !installing && restarting === null) {
     badge = "warn"; title = "Restart required";
-    sub = "The console restarts only when you choose: restart it to finish the update. The hosts and their virtual machines are not affected.";
+    sub = T.restartRequired;
   }
   const updating = installing || restarting !== null;
   const working = busy || updating || rebooting;
-  const canPower = can("host.power");
+  const canPower = host ? can("hosts.power") : can("host.power");
   const reboot = async () => {
     setAskReboot(false);
-    const r = await run(() => api.post("/api/v1/host/power", { action: "reboot", confirm: data.hostname, reason: `Finish the LSX-MC ${data.version} update` }), "The host is restarting");
+    const r = await run(() => api.post(`${base}/api/v1/host/power`, { action: "reboot", confirm: data.hostname, reason: `Finish the ${P} ${data.version} update` }), "The host is restarting");
     if (r !== undefined) setRebooting(true);
   };
 
@@ -215,11 +236,11 @@ export function UpdateTab() {
         <div className="wu-state">
           {rebooting ? (
             <><h2>Restarting the host…</h2>
-              <div className="wu-sub">The console reloads when the host is back. This takes a few minutes; the hosts and their virtual machines keep running.</div></>
+              <div className="wu-sub">{T.rebooting}</div></>
           ) : updating ? (
             <><h2>{restarting !== null ? "Restarting to finish the update" : "Updates are being installed"}</h2>
               <div className="wu-sub">{restarting !== null
-                ? `LSX-MC ${target} is installed. The console reloads when the appliance answers again; the hosts are not affected.`
+                ? `${P} ${target} is installed. ${T.restarted}`
                 : `${what} · ${phaseText} · keep this page open or come back later, the host finishes on its own`}</div></>
           ) : busy ? (
             <div className="wu-checking"><h2>Checking for updates…</h2><div className="wu-bar"><i /></div></div>
@@ -253,7 +274,7 @@ export function UpdateTab() {
           <div className="wu-avail-row">
             <span className="wu-item">
               <Icon name="refresh" size={18} />
-              <span>LSX-MC {data.version} (build <span className="mono">{data.build}</span>)
+              <span>{P} {data.version} (build <span className="mono">{data.build}</span>)
                 {data.reboot_reasons?.length ? <div className="wu-sub">Takes effect after a restart: {data.reboot_reasons.join(", ")}</div> : null}</span>
             </span>
             <span className="wu-pending">Pending restart</span>
@@ -265,7 +286,7 @@ export function UpdateTab() {
         <div className="wu-card wu-avail">
           <div className="wu-avail-h wu-avail-hb">
             <div><b>{updating ? "Installing updates" : "Available updates"}</b>
-              <div className="wu-sub">{data.installable || updating ? "LSX-MC comes from GitHub, Rocky Linux packages from the Rocky Linux and EPEL repositories (signed); both are verified before they are installed. The hosts and their virtual machines are not affected."
+              <div className="wu-sub">{data.installable || updating ? `${P} comes from GitHub, Rocky Linux packages from the Rocky Linux and EPEL repositories (signed); both are verified before they are installed. ${T.keepRunning}`
                 : "This release has no update package; install it from the ISO."}</div></div>
             {!updating && data.installable && (
               <button className="wu-btn" disabled={working || !allowed} onClick={install}
@@ -278,7 +299,7 @@ export function UpdateTab() {
             <div className="wu-avail-row">
               <span className="wu-item">
                 <Icon name="refresh" size={18} />
-                <span>LSX-MC {target} (build <span className="mono">{data.latest?.build ?? task?.result?.build ?? ""}</span>)
+                <span>{P} {target} (build <span className="mono">{data.latest?.build ?? task?.result?.build ?? ""}</span>)
                   {data.latest?.released ? ` — released ${data.latest.released}` : ""}
                   {data.latest?.package ? <span className="muted nowrap"> · {bytes(data.latest.package.size)}</span> : null}
                   {updating && !rockyActive && task?.message && <div className="wu-sub">{task.message}</div>}
@@ -317,7 +338,7 @@ export function UpdateTab() {
 
       {askReboot && (
         <Confirm title={`Restart ${data.hostname}?`} confirmLabel="Yes" cancelLabel="Cancel"
-          message="The console appliance restarts now to finish the LSX-MC update. The hosts and their virtual machines keep running; the console is unavailable for a few minutes."
+          message={T.confirm}
           onConfirm={reboot} onClose={() => setAskReboot(false)} />
       )}
 
@@ -325,7 +346,7 @@ export function UpdateTab() {
       <div className="wu-info">
       <div className="wu-card wu-row">
         <Icon name="info" size={20} />
-        <div className="wu-text"><b>Installed release</b><div className="wu-sub">LSX-MC {data.version}, build <span className="mono">{data.build}</span>
+        <div className="wu-text"><b>Installed release</b><div className="wu-sub">{P} {data.version}, build <span className="mono">{data.build}</span>
           {data.last_install?.installed ? <> · updated {ts(data.last_install.installed)} from {data.last_install.previous}</> : null}</div>
           {data.current_notes && <ReleaseNotes notes={[data.current_notes]} title="What changed in this release" />}</div>
       </div>
@@ -333,28 +354,28 @@ export function UpdateTab() {
         <Icon name="globe" size={20} />
         <div className="wu-text"><b>Update source</b>
           <div className="wu-sub">{data.enabled ? <>GitHub, checked {data.schedule ?? "daily at 17:00"} (HTTPS, certificate verified): <span className="mono">{data.source}</span></> :
-            <>Switched off (<span className="mono">"update_url": "off"</span> in <span className="mono">/etc/lsxmc/lsxmc.conf</span>). Remove that line and restart lsxmc-api to check GitHub every day at 17:00 again.</>}</div></div>
+            <>Switched off (<span className="mono">"update_url": "off"</span> in <span className="mono">{T.conf}</span>). Remove that line and restart {T.api} to check GitHub every day at 17:00 again.</>}</div></div>
         <span className={cls("badge", data.enabled ? "green" : "")}>{data.enabled ? "On" : "Off"}</span>
       </div>
       <div className="wu-card wu-row">
         <Icon name="shield" size={20} />
         <div className="wu-text"><b>You decide when to install</b>
-          <div className="wu-sub">The daily check only reports new updates. Installing them updates the LSX-MC software (backend, web console, services) and the Rocky Linux packages of LSX-MC, and restarts the management services; a new kernel waits for a restart you start.</div></div>
+          <div className="wu-sub">The daily check only reports new updates. Installing them updates the {P} software (backend, web console, services) and the Rocky Linux packages of {P}, and restarts the management services; a new kernel waits for a restart you start.</div></div>
       </div>
       <button type="button" className="wu-card wu-row wu-link" onClick={() => setShowHistory(true)}>
         <Icon name="log" size={20} />
         <div className="wu-text"><b>View update history</b>
-          <div className="wu-sub">LSX-MC releases and Rocky Linux updates installed on this host</div></div>
+          <div className="wu-sub">{P} releases and Rocky Linux updates installed on this {host ? "host" : "appliance"}</div></div>
         <Icon name="right" size={16} />
       </button>
       </div>
-      {showHistory && <UpdateHistory onClose={() => setShowHistory(false)} />}
+      {showHistory && <UpdateHistory base={base} product={P} onClose={() => setShowHistory(false)} />}
     </div>
   );
 }
 
 interface ReleaseNote { version: string; build?: string | null; text: string }
-interface HistoryEntry { id: string; kind: "lsxmc" | "rpm" | "task"; title: string; time: number; ok: boolean;
+interface HistoryEntry { id: string; kind: "lsxmc" | "lsxve" | "rpm" | "task"; title: string; time: number; ok: boolean;
   detail?: string; kernel?: string | null; error?: string | null; changes?: ReleaseNote[] }
 
 /* Release notes (from CHANGELOG.md, carried in latest.json): one line per LSX-MC version. */
@@ -371,10 +392,10 @@ function ReleaseNotes({ notes, title, open }: { notes: ReleaseNote[]; title: str
   );
 }
 
-function UpdateHistory({ onClose }: { onClose: () => void }) {
-  const { data, error } = useAsync(() => api.get<HistoryEntry[]>("/api/v1/host/update/history"));
+function UpdateHistory({ base, product, onClose }: { base: string; product: string; onClose: () => void }) {
+  const { data, error } = useAsync(() => api.get<HistoryEntry[]>(`${base}/api/v1/host/update/history`));
   const groups: [string, string, (e: HistoryEntry) => boolean][] = [
-    ["LSX-MC updates", "refresh", (e) => e.kind === "lsxmc"],
+    [`${product} updates`, "refresh", (e) => e.kind === "lsxmc" || e.kind === "lsxve"],
     ["Rocky Linux updates", "storage", (e) => e.kind === "rpm"],
     ["Earlier updates", "log", (e) => e.kind === "task"],
   ];
