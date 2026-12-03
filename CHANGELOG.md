@@ -5,6 +5,23 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-03
+
+Update **1.3.3** (build 20261203-1613): the update progress bar of the console moves while the Rocky Linux packages install.
+
+An update is installed by the release that is already on the console, so the new progress shows from the
+update after 1.3.3 on. Host > Updates shows it for hosts on LSX-VE 1.4.2 or later.
+
+### Fixed
+- Administration > Update stood still at *Installing - 8%* for the whole Rocky Linux part of an update (dnf)
+  and then jumped. As in LSX-VE 1.4.2, dnf runs without `-q`, the agent reads its download, transaction and
+  verify lines as it goes, and the API moves the task between 40 and 75 % from the new agent call
+  `host.rpm_progress`, with what dnf is doing (*downloading packages 12 / 52*).
+
+### Verified
+- Unit tests with real dnf output lines and the streamed command runner; 26 unit tests. **Not verified** on
+  the appliance.
+
 ## [1.3.2] - 2026-12-03
 
 Update **1.3.2** (build 20261203-1604): the user name field of the login page no longer suggests user@domain.

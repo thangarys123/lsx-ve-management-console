@@ -65,10 +65,11 @@ OPS = {
     "host.update_finish": updater.finish,
     "host.rpm_status": rpms.status,
     "host.rpm_upgrade": rpms.upgrade,
+    "host.rpm_progress": rpms.progress,
 }
 # operations whose result carries a file descriptor (sent with SCM_RIGHTS on the same message)
 FD_OPS: dict = {}
-READ_ONLY = {"ping", "host.get_syslog", "host.get_snmp", "host.get_power_policy", "host.get_lockdown", "host.support_info", "host.rpm_status"}
+READ_ONLY = {"ping", "host.get_syslog", "host.get_snmp", "host.get_power_policy", "host.get_lockdown", "host.support_info", "host.rpm_status", "host.rpm_progress"}
 # long-running file work on unique (O_EXCL) paths: logged, but not serialised behind host changes
 CONCURRENT = {"host.support_bundle",
               "host.rpm_upgrade"}   # dnf has its own lock; a long download must not block every other host operation

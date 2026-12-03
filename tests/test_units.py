@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -533,6 +534,93 @@ class ApplianceTest(unittest.TestCase):
         pk = json.loads((ROOT / "build/packages.json").read_text())
         self.assertFalse([p for p in pk["packages"] if re.match(r"qemu|libvirt|lxc|swtpm|edk2", p)])
         self.assertFalse(any("cockpit" in p or "webmin" in p for p in pk["packages"]))
+
+
+class RpmProgress(unittest.TestCase):
+    """The update progress bar reads dnf's own output while the Rocky Linux packages install."""
+
+    DNF = """Rocky Linux 9 - BaseOS                          2.1 MB/s | 2.4 MB     00:01
+Dependencies resolved.
+Transaction Summary
+Upgrade  2 Packages
+Total download size: 3.1 M
+Downloading Packages:
+(1/2): libcurl-7.76.1-44.el9_9.1.x86_64.rpm     1.5 MB/s | 284 kB     00:00
+(2/2): kernel-core-5.14.0-741.29.1.el9_9.x86_64  12 MB/s |  20 MB     00:01
+Running transaction check
+Running transaction
+  Preparing        :                                                        1/1
+  Upgrading        : libcurl-7.76.1-44.el9_9.1.x86_64                       1/4
+  Upgrading        : kernel-core-5.14.0-741.29.1.el9_9.x86_64               2/4
+  Running scriptlet: kernel-core-5.14.0-741.29.1.el9_9.x86_64               2/4
+  Cleanup          : libcurl-7.76.1-44.el9_9.x86_64                         3/4
+  Cleanup          : kernel-core-5.14.0-741.28.1.el9_9.x86_64               4/4
+  Verifying        : libcurl-7.76.1-44.el9_9.1.x86_64                       1/4
+  Verifying        : kernel-core-5.14.0-741.29.1.el9_9.x86_64               4/4
+Complete!"""
+
+    def test_tracker_follows_dnf(self):
+        from lsxmc.host import rpms
+        t = rpms._Tracker(1)
+        seen = []
+        for line in self.DNF.splitlines():
+            t.line(line)
+            seen.append((rpms.progress()["percent"], rpms.progress()["phase"]))
+        pcts = [p for p, _ in seen]
+        self.assertEqual(pcts, sorted(pcts))                      # never goes back
+        self.assertIn((25, "downloading"), seen)                  # 1 of 2 downloaded: 5 + 40/2
+        self.assertIn((45, "downloading"), seen)
+        self.assertIn((56, "installing"), seen)                   # 1 of 4 transaction steps
+        self.assertEqual(seen[-2], (99, "verifying"))             # 100 only when dnf has finished
+        p = rpms.progress()
+        self.assertEqual((p["done"], p["total"]), (4, 4))
+
+    def test_two_runs_share_the_bar(self):
+        from lsxmc.host import rpms
+        t = rpms._Tracker(2)                                      # dnf install, then dnf upgrade
+        t.line("(2/2): htop-3.3.0-1.el9.x86_64.rpm  1 MB/s | 100 kB  00:00")
+        self.assertEqual(rpms.progress()["percent"], 22)          # 45 % of the first half
+        t.run += 1
+        t.line("  Verifying        : x-1-1.el9.x86_64        3/3")
+        self.assertEqual(rpms.progress()["percent"], 99)
+
+    def test_upgrade_uses_streamed_dnf(self):
+        from lsxmc.host import rpms
+        calls = []
+
+        def fake_stream(argv, on_line, timeout, unbuffered_python):
+            calls.append((argv, unbuffered_python))
+            for line in self.DNF.splitlines():
+                on_line(line)
+            return 0
+        st = {"pending": [{"name": "libcurl", "arch": "x86_64", "evr": "7.76.1-44.el9_9.1", "installed": "7.76.1-44.el9_9"}],
+              "count": 1, "missing": [], "kernel": None, "kernel_state": {"restart_needed": False}}
+        done = {**st, "pending": [], "count": 0}
+        with unittest.mock.patch.object(rpms.proc, "stream", fake_stream), \
+                unittest.mock.patch.object(rpms, "status", side_effect=[st, done]):
+            r = rpms.upgrade([], [])
+        self.assertEqual(r["upgraded"], 1)
+        self.assertEqual(calls[0][0][:3], ["/usr/bin/dnf", "-y", "--refresh"])
+        self.assertNotIn("-q", calls[0][0])
+        self.assertTrue(calls[0][1])
+        p = rpms.progress()
+        self.assertEqual((p["running"], p["percent"]), (False, 100))
+
+    def test_stream_lines_and_errors(self):
+        from lsxmc.common import proc
+        exe = sys.executable
+        with unittest.mock.patch.object(proc, "ALLOWED", {exe}):
+            got = []
+            proc.stream([exe, "-c", "print('a'); print('b')"], got.append, timeout=30)
+            self.assertEqual(got, ["a", "b"])
+            with self.assertRaises(proc.CommandError) as cm:
+                proc.stream([exe, "-c", "import sys; sys.stderr.write('boom'); sys.exit(3)"], got.append, timeout=30)
+            self.assertIn("boom", str(cm.exception))
+            with self.assertRaises(proc.CommandError) as cm:
+                proc.stream([exe, "-c", "import time; time.sleep(30)"], got.append, timeout=1)
+            self.assertIn("killed after", str(cm.exception))
+        with self.assertRaises(PermissionError):
+            proc.stream(["/bin/sh", "-c", "true"], got.append)
 
 
 if __name__ == "__main__":
