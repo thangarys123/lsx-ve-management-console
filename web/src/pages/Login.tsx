@@ -56,7 +56,7 @@ export function Login({ hostname, onLogin }: { hostname: string; onLogin: () => 
         <form className="sso-form" onSubmit={submit}>
           <Logo size={34} />
           <h1>LSX-VE <span>Management Console</span></h1>
-          <input aria-label="User name" placeholder="user name or user@domain" type="text" autoFocus autoComplete="username"
+          <input aria-label="User name" placeholder="User name" type="text" autoFocus autoComplete="username"
             value={username} onChange={(e) => setUsername(e.target.value)} />
           <input aria-label="Password" placeholder="Password" type="password" autoComplete="current-password"
             value={password} onChange={(e) => setPassword(e.target.value)} />

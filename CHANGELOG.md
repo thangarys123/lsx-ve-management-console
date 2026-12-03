@@ -5,6 +5,17 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-03
+
+Update **1.3.2** (build 20261203-1604): the user name field of the login page no longer suggests user@domain.
+
+### Fixed
+- The login page of 1.3.1 hinted `user name or user@domain`, but directory users log in with their plain directory
+  user name (`sAMAccountName` in Active Directory, `uid` in OpenLDAP); the field now says just *User name*.
+
+### Verified
+- Dev console: the login page; type check.
+
 ## [1.3.1] - 2026-12-03
 
 Update **1.3.1** (build 20261203-1555): a new login page for the console.
