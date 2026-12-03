@@ -624,3 +624,5 @@ code.fingerprint { font-size: 11px; overflow-wrap: anywhere; word-break: break-a
 .hwr-note { padding: 6px 12px 8px 40px; border-bottom: 1px solid var(--border); }
 @media (max-width: 760px) {
   .hwr-h { grid-template-columns: 24px 1fr; }
+  .hwr-main, .hwr-right { grid-column: 2; justify-content: flex-start; }
+}

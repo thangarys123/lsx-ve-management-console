@@ -5,6 +5,18 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-03
+
+Update **1.3.4** (build 20261203-1617): the narrow-window layout of the Edit Settings dialog is complete again.
+
+### Fixed
+- The last block of the web console's stylesheet (Edit Settings on a narrow window, since 1.3.0) was not closed
+  and missed the rule that moves the device value and its buttons under the device name, as in the host
+  client. The web build warned `Expected "}" to go with "{"`.
+
+### Verified
+- Web build without warnings; type check. Not checked on a narrow window against a real host.
+
 ## [1.3.3] - 2026-12-03
 
 Update **1.3.3** (build 20261203-1613): the update progress bar of the console moves while the Rocky Linux packages install.
