@@ -5,6 +5,19 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-03
+
+Update **1.3.1** (build 20261203-1555): a new login page for the console.
+
+### Changed
+- The login page is split in two: a panel on the left with the logo, "LSX-VE Management Console", the user name
+  (a hint that directory users sign in as `user@domain`) and password fields, a wide Log in button, the host name
+  and the edition; on the right, a woven pattern of crossing bands. A footer bar links to the console
+  documentation. On a narrow screen only the panel is shown.
+
+### Verified
+- Dev console: the page, a failed login message; type check. **Not verified** on the appliance.
+
 ## [1.3.0] - 2026-12-03
 
 Update **1.3.0** (build 20261203-1054): Edit Settings of a virtual machine, the same dialog as in the host client.
