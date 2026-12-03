@@ -5,27 +5,35 @@ import { Icon, Logo } from "../icons";
 
 const DOCS_URL = "https://lsxve.foghost-liberec.eu/docs/management-console.html";
 
-/* Decorative right-hand panel: translucent bands crossing at ±45°, so overlaps weave a plaid. */
-type Band = [offset: number, width: number, color: string, opacity: number];
-const RISING: Band[] = [
-  [-620, 120, "#3d8bfd", 0.30], [-430, 70, "#56b4f9", 0.22], [-260, 170, "#2fc5b0", 0.16], [-20, 90, "#3d8bfd", 0.34],
-  [120, 140, "#56b4f9", 0.18], [330, 60, "#2a6fdb", 0.40], [470, 150, "#2fc5b0", 0.14], [690, 100, "#3d8bfd", 0.26],
-];
-const FALLING: Band[] = [
-  [-600, 150, "#56b4f9", 0.18], [-380, 90, "#3d8bfd", 0.30], [-210, 60, "#2fc5b0", 0.22], [-80, 180, "#2a6fdb", 0.26],
-  [170, 80, "#56b4f9", 0.24], [300, 130, "#3d8bfd", 0.20], [520, 70, "#2fc5b0", 0.18], [640, 160, "#56b4f9", 0.14],
-];
+/* Pointy-top hexagon of radius r around cx, cy. */
+const hex = (cx: number, cy: number, r: number) =>
+  [0, 1, 2, 3, 4, 5].map((k) => {
+    const a = (Math.PI / 3) * k - Math.PI / 2;
+    return `${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`;
+  }).join(" ");
+
+/* Decorative right-hand panel: a honeycomb of translucent cells, brighter along a diagonal band, with a few
+   larger outlined hexagons on top. */
+const R = 56, W = Math.sqrt(3) * R, COLORS = ["#3d8bfd", "#56b4f9", "#2fc5b0", "#2a6fdb"];
+const CELLS = (() => {
+  const out: { p: string; c: string; o: number }[] = [];
+  for (let row = -1; row < 11; row++)
+    for (let col = -1; col < 11; col++) {
+      const cx = col * W + (row & 1 ? W / 2 : 0), cy = row * 1.5 * R;
+      const glow = Math.max(0, 1 - Math.abs(cx - cy * 1.1 - 120) / 620);   // a bright diagonal through the middle
+      const h = (row * 11 + col * 17 + row * col * 3 + 40) % 13;              // fixed pseudo-random pick
+      if (h === 4 || h === 9) continue;                                       // some cells stay dark
+      out.push({ p: hex(cx, cy, R - 3), c: COLORS[h % 4], o: +(0.05 + glow * (h % 3 === 0 ? 0.38 : 0.16)).toFixed(3) });
+    }
+  return out;
+})();
+const RINGS: [number, number, number, number][] = [[620, 300, 150, 0.35], [760, 520, 90, 0.28], [380, 560, 110, 0.18], [860, 180, 70, 0.22]];
 function Weave() {
-  const bands = (list: Band[], angle: number) => (
-    <g transform={`rotate(${angle} 500 400)`}>
-      {list.map(([x, w, c, o], i) => <rect key={i} x={500 + x} y={-600} width={w} height={2000} fill={c} fillOpacity={o} />)}
-    </g>
-  );
   return (
     <svg className="sso-art" viewBox="0 0 1000 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <rect width="1000" height="800" fill="#0c1729" />
-      {bands(RISING, 45)}
-      {bands(FALLING, -45)}
+      {CELLS.map((x, i) => <polygon key={i} points={x.p} fill={x.c} fillOpacity={x.o} />)}
+      {RINGS.map(([cx, cy, r, o], i) => <polygon key={`r${i}`} points={hex(cx, cy, r)} fill="none" stroke="#9fd0ff" strokeOpacity={o} strokeWidth="2" />)}
     </svg>
   );
 }

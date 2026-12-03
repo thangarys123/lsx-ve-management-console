@@ -5,6 +5,17 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-03
+
+Update **1.3.5** (build 20261203-2132): the login page shows a honeycomb pattern.
+
+### Changed
+- The right-hand panel of the login page is a honeycomb of translucent hexagons in blue and teal, brightest
+  along a diagonal, with a few large outlined hexagons on top, instead of crossing bands.
+
+### Verified
+- Dev console: the login page; type check, web build. **Not verified** on the appliance.
+
 ## [1.3.4] - 2026-12-03
 
 Update **1.3.4** (build 20261203-1617): the narrow-window layout of the Edit Settings dialog is complete again.
