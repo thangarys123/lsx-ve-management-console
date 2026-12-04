@@ -5,6 +5,21 @@ All notable changes to the LSX-VE Management Console (LSX-MC). The format follow
 
 ## [Unreleased]
 
+## [1.3.7] - 2026-12-04
+
+Update **1.3.7** (build 20261204-1403): the lockout after failed logins counts a user name in any spelling of upper and lower case.
+
+### Security
+- The failed logins before a lockout were counted for the user name as typed. The directory (Active Directory /
+  LDAP) matches user names regardless of case, so `jdoe`, `JDoe`, `JDOE` ... each got their own five failures, and
+  an attacker using several addresses could try many more passwords of a directory user. The counter now
+  ignores case.
+
+### Verified
+- Unit test against the test LDAP server: seven spellings of one name, five refused passwords, then locked (also
+  for the right password); 29 unit tests. Reproduced before the fix (25 passwords tried instead of 5).
+  **Not verified** on the appliance or against a real Active Directory.
+
 ## [1.3.6] - 2026-12-04
 
 Update **1.3.6** (build 20261204-1357): the web server closes the connection after a request whose body it did not read.

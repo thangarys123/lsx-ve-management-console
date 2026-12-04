@@ -333,6 +333,30 @@ class DirectoryTest(unittest.TestCase):
             db._conn.close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_lockout_ignores_case(self):
+        """jdoe, JDoe, JDOE ... share one failure counter: other spellings do not get more password guesses."""
+        import json
+        from lsxmc.api import auth as am, directory as d
+        from lsxmc.api.httpd import HTTPError
+        tmp = tempfile.mkdtemp()
+        db = dbmod.Database(Path(tmp) / "t.db")
+        try:
+            db.set_meta(d.META_KEY, json.dumps(self.cfg()))
+            a = am.AuthService(db, {"login_max_failures": 5, "login_lockout_seconds": 60})
+            statuses = []
+            for i, name in enumerate(["jdoe", "Jdoe", "jDoe", "JDOE", "JDoe", "jdoE", "JdoE"]):
+                try:
+                    a.login(name, "wrong", f"10.0.0.{i}", "t")
+                except HTTPError as e:
+                    statuses.append(e.status)
+            self.assertEqual(statuses, [401] * 5 + [429] * 2)
+            with self.assertRaises(HTTPError) as cm:                             # the right password waits too
+                a.login("JdOE", "Passw0rd!", "10.0.1.1", "t")
+            self.assertEqual(cm.exception.status, 429)
+        finally:
+            db._conn.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_schema_upgrade(self):
         import sqlite3
         tmp = tempfile.mkdtemp()

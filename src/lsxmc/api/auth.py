@@ -82,7 +82,10 @@ class AuthService:
             raise HTTPError(429, "Too many login attempts from this address. Try again later.", "rate_limited")
         max_fail = self.cfg["login_max_failures"]
         lock_s = self.cfg["login_lockout_seconds"]
-        if self.limiter.count(f"login-fail:{username}", lock_s) >= max_fail:
+        # one counter per name whatever its case: the directory matches user names case-insensitively, so
+        # jdoe / JDoe / JDOE would otherwise each get their own failures before the lockout
+        fail_key = f"login-fail:{username.lower()}"
+        if self.limiter.count(fail_key, lock_s) >= max_fail:
             security.dummy_verify(password)
             self.db.audit(username, ip, "auth.login", username, "locked")
             raise HTTPError(429, "Account temporarily locked after repeated failures. Try again later.", "locked")
@@ -98,10 +101,10 @@ class AuthService:
                 security.dummy_verify(password)
             ok = bool(user) and security.verify_password(password, user["password_hash"]) and bool(user["enabled"])
         if not ok:
-            self.limiter.hit(f"login-fail:{username}", 10 ** 6, lock_s)
+            self.limiter.hit(fail_key, 10 ** 6, lock_s)
             self.db.audit(username, ip, "auth.login", username, "failure")
             raise HTTPError(401, "Invalid user name or password", "invalid_credentials")
-        self.limiter.clear(f"login-fail:{username}")
+        self.limiter.clear(fail_key)
         if user["source"] == "local" and security.needs_rehash(user["password_hash"]):
             # e.g. an account imported with the root password hash by the GUI installer
             self.db.execute("UPDATE users SET password_hash=? WHERE id=?",
