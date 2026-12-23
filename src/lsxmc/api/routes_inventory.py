@@ -36,6 +36,7 @@ PASS = [
     ("PUT", r"/api/v1/host/maintenance", "hosts.maintenance", "host.maintenance"),
     ("POST", r"/api/v1/host/update/check", "hosts.update", "host.update.check"),
     ("POST", r"/api/v1/host/update/install", "hosts.update", "host.update.install"),
+    ("PUT", r"/api/v1/host/update/channel", "hosts.update", "host.update.channel"),
     ("POST", r"/api/v1/host/power", "hosts.power", "host.power"),
     # Edit Settings of a VM (the same dialog as in the host client): what it reads, and the changes
     ("GET", r"/api/v1/hypervisor", "inventory.view", ""),
@@ -249,8 +250,8 @@ def register(ctx: Ctx) -> None:
             if len(req.body or b"") > MAX_PASS_BODY_OF.get(act, MAX_PASS_BODY):
                 raise HTTPError(413, "request too large", "too_large")
             body = req.json()
-        res = await call(lambda: inv.client(h, 120 if act == "host.update.check" else 60).call(req.method, full, body))
-        if act == "host.update.check" and isinstance(res, dict):
+        res = await call(lambda: inv.client(h, 120 if act in ("host.update.check", "host.update.channel") else 60).call(req.method, full, body))
+        if act in ("host.update.check", "host.update.channel") and isinstance(res, dict):
             inv.set_update(hid, res)            # the Updates tab shows the new result right away
         if act:
             ctx.audit(req, act, f"{h['name'] or h['address']}:{path}")

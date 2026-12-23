@@ -53,4 +53,5 @@ The console's own updates work like an LSX-VE host's: `latest.json` on the `rele
 `thangarys123/lsx-ve-management-console`, checked every day at 17:00, downloaded and verified
 (SHA-256), installed by the agent with the release's `install-lsxmc.sh`, Rocky Linux packages with
 `dnf upgrade <names>`, services restarted, and the appliance restarted only when the administrator
-chooses. The Updates tab of a host drives that host's own update API through the allow-list.
+chooses. With the update channel Beta the console also
+reads the `beta` branch and takes the newer of the two. The Updates tab of a host drives that host's own update API through the allow-list.

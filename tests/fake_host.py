@@ -81,6 +81,9 @@ def disk_file(vm):
     return ds, name
 
 
+CHANNEL = {"value": "release"}
+
+
 def update_state():
     # a host on an even port (the second dev host, 9002) has an LSX-VE update and Rocky Linux packages waiting
     avail = PORT % 2 == 0
@@ -96,6 +99,7 @@ def update_state():
             if avail else [],
             "current_notes": {"version": VERSION, "text": "VMs move between hosts natively, powered off or live."},
             "reboot_pending": False, "lsxve_available": avail,
+            **({} if LEGACY else {"channel": CHANNEL["value"], "channel_selectable": True, "beta_installed": False}),
             "rpm_updates": {"count": 12 if avail else 0, "updates": 12 if avail else 0, "missing": [],
                             "kernel": "5.14.0-741.28.1.el9_9" if avail else None,
                             "pending": [{"name": n} for n in ("kernel", "openssl-libs", "glibc", "systemd", "curl")]
@@ -548,6 +552,10 @@ class H(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if not self.authed():
             return
+        if p == "/api/v1/host/update/channel" and not LEGACY:
+            CHANNEL["value"] = self.body().get("channel")
+            STATE["checked"] = time.time()
+            return self.send(200, update_state())
         m = (re.match(r"^/api/v1/storage/datastores/([^/]+)/files/(.+)$", p)
              or re.match(r"^/api/v1/storage/(isos)/(.+)$", p))
         if m:

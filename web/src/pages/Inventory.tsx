@@ -497,7 +497,7 @@ function updateText(u: any): { text: string; tone: string } {
   if (u.enabled === false) return { text: "Updates switched off on the host", tone: "shutoff" };
   if (u.error) return { text: `Check failed: ${u.error}`, tone: "error" };
   if (u.available) {
-    const parts = [u.lsxve_available && u.latest ? `LSX-VE ${u.latest.version}` : "", u.rpm_updates?.count ? `${u.rpm_updates.count} Rocky Linux package(s)` : ""].filter(Boolean);
+    const parts = [u.lsxve_available && u.latest ? `LSX-VE ${u.latest.version}${u.latest.channel === "beta" ? " (beta)" : ""}` : "", u.rpm_updates?.count ? `${u.rpm_updates.count} Rocky Linux package(s)` : ""].filter(Boolean);
     return { text: `Available: ${parts.join(", ") || "updates"}`, tone: "warning" };
   }
   if (u.reboot_pending) return { text: "Up to date, restart required", tone: "warning" };

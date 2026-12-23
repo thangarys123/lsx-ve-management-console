@@ -674,7 +674,7 @@ def main() -> None:
     iso = manifest.iso_entry(f"LSX-MC-{VERSION}-x86_64.iso", VERSION)
     log(f"update manifest: {manifest.write(Path(a.output) / 'latest.json', pkg, a.reboot, iso, rpm_list(a.no_rpms), host_packages())}")
     log("publish the update for installed consoles: python build/publish.py "
-        "(releases branch on GitHub; --web ../lsx-ve-web also updates the web site copy)")
+        "(to the beta channel; --release publishes a release)")
 
 
 def host_packages() -> list:
@@ -705,7 +705,7 @@ def update_only(dist: Path, out: Path, reboot: bool = False, rpms: list = None, 
     log(f"update package: {pkg} ({pkg.stat().st_size // 1024} KiB)")
     iso = manifest.last_iso(out / "latest.json")   # no ISO now: keep naming the last one built
     log(f"update manifest: {manifest.write(out / 'latest.json', pkg, reboot, iso, rpms, install)}")
-    log("no ISO built (--update-only); publish the update: python build/publish.py --web ../lsx-ve-web")
+    log("no ISO built (--update-only); publish the update: python build/publish.py (beta) or publish.py --release")
 
 
 if __name__ == "__main__":

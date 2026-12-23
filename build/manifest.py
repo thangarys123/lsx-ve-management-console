@@ -7,7 +7,7 @@
 
 build.py calls package() and write() with every ISO build. The update package is the ISO's lsxmc/
 payload: python/lsxmc, web/, packaging/, install-lsxmc.sh, VERSION, all
-below one top folder "lsxmc/". build/publish.py pushes package and manifest to the releases branch of
+below one top folder "lsxmc/". build/publish.py pushes package and manifest to the releases (or beta) branch of
 the GitHub repository; hosts read https://raw.githubusercontent.com/<repo>/releases/latest.json
 (host/update.py) and download the package the manifest names, checked by size and SHA-256.
 """
@@ -68,7 +68,8 @@ def package(payload: Path, out_dir: Path) -> Path:
 def manifest(pkg: Optional[Path] = None, reboot: bool = False, iso: Optional[dict] = None,
              rpms: Optional[list] = None, install: Optional[list] = None) -> dict:
     version, build = bump.current()
-    m = {"product": "LSX-MC", "version": version, "build": build,
+    # consoles up to 1.3.7 accept only the full name (host/update.py)
+    m = {"product": "LSX-VE Management Console", "version": version, "build": build,
          "released": f"{build[0:4]}-{build[4:6]}-{build[6:8]}", "url": DOWNLOAD, "notes": NOTES}
     if reboot:                 # hosts show "Restart required" after installing it (never restart on their own)
         m["reboot"] = True
