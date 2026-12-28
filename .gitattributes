@@ -1,0 +1,13 @@
+# LF in the repository and in every checkout, also on Windows (core.autocrlf): the files run on Linux
+# (shell scripts, systemd units, kickstarts) and the tests compare them byte for byte.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.iso binary
+*.gz binary
+*.img binary
+*.rom binary
+*.woff binary
+*.woff2 binary
